@@ -1,0 +1,17 @@
+{
+  "id": "fx_map_route_trace",
+  "version": "1.0.0",
+  "category": "data_map",
+  "stage": "overlay",
+  "intent_tags": ["spatial_context", "time_passing", "historical_shift"],
+  "duration_range": [1.5, 6.0],
+  "intensity_levels": ["subtle", "medium", "strong"],
+  "render_cost_ms": 4.0,
+  "cost_tier": "low",
+  "is_signature": true,
+  "cooldown_scenes": 3,
+  "conflicts": [],
+  "fallback": "fx_ink_wipe_feathered",
+  "params_schema": {"type": "object"},
+  "entrypoint": "MapRouteTracePlugin"
+}

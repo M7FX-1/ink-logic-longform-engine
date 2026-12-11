@@ -1,0 +1,17 @@
+{
+  "id": "fx_highlighter_wash_sweep",
+  "version": "1.0.0",
+  "category": "typography",
+  "stage": "overlay",
+  "intent_tags": ["data_highlight", "emphasis"],
+  "duration_range": [0.4, 1.0],
+  "intensity_levels": ["subtle", "medium", "strong"],
+  "render_cost_ms": 1.0,
+  "cost_tier": "trivial",
+  "is_signature": false,
+  "cooldown_scenes": 1,
+  "conflicts": ["fx_hand_circle_highlight"],
+  "fallback": null,
+  "params_schema": {"type": "object"},
+  "entrypoint": "HighlighterWashSweepPlugin"
+}

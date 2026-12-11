@@ -1,0 +1,17 @@
+{
+  "id": "fx_prop_spring_pop",
+  "version": "1.0.0",
+  "category": "prop_physics",
+  "stage": "prop",
+  "intent_tags": ["reveal", "humor", "emphasis"],
+  "duration_range": [0.35, 0.75],
+  "intensity_levels": ["subtle", "medium", "strong"],
+  "render_cost_ms": 0.6,
+  "cost_tier": "trivial",
+  "is_signature": false,
+  "cooldown_scenes": 0,
+  "conflicts": ["fx_prop_gravity_drop"],
+  "fallback": null,
+  "params_schema": {"type": "object"},
+  "entrypoint": "PropSpringPopPlugin"
+}

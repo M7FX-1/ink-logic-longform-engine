@@ -1,0 +1,17 @@
+{
+  "id": "fx_editorial_counter_roll",
+  "version": "1.0.0",
+  "category": "data_map",
+  "stage": "overlay",
+  "intent_tags": ["data_highlight", "time_passing"],
+  "duration_range": [0.8, 2.5],
+  "intensity_levels": ["subtle", "medium", "strong"],
+  "render_cost_ms": 1.5,
+  "cost_tier": "trivial",
+  "is_signature": false,
+  "cooldown_scenes": 1,
+  "conflicts": [],
+  "fallback": null,
+  "params_schema": {"type": "object"},
+  "entrypoint": "EditorialCounterRollPlugin"
+}

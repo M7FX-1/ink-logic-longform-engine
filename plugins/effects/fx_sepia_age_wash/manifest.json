@@ -1,0 +1,17 @@
+{
+  "id": "fx_sepia_age_wash",
+  "version": "1.0.0",
+  "category": "atmosphere",
+  "stage": "overlay",
+  "intent_tags": ["historical_shift", "time_passing", "danger"],
+  "duration_range": [0.8, 2.0],
+  "intensity_levels": ["subtle", "medium", "strong"],
+  "render_cost_ms": 2.8,
+  "cost_tier": "low",
+  "is_signature": false,
+  "cooldown_scenes": 2,
+  "conflicts": ["fx_watercolor_bloom"],
+  "fallback": null,
+  "params_schema": {"type": "object"},
+  "entrypoint": "SepiaAgeWashPlugin"
+}

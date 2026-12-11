@@ -1,0 +1,17 @@
+{
+  "id": "fx_paper_page_turn_wipe",
+  "version": "1.0.0",
+  "category": "transition",
+  "stage": "transition",
+  "intent_tags": ["chapter_break", "historical_shift", "transition"],
+  "duration_range": [0.5, 1.0],
+  "intensity_levels": ["subtle", "medium", "strong"],
+  "render_cost_ms": 11.0,
+  "cost_tier": "medium",
+  "is_signature": true,
+  "cooldown_scenes": 2,
+  "conflicts": ["category:transition"],
+  "fallback": "fx_ink_wipe_feathered",
+  "params_schema": {"type": "object"},
+  "entrypoint": "PaperPageTurnWipePlugin"
+}

@@ -1,0 +1,17 @@
+{
+  "id": "fx_pip_parchment_inset",
+  "version": "1.0.0",
+  "category": "camera",
+  "stage": "camera",
+  "intent_tags": ["explanation", "spatial_context", "comparison"],
+  "duration_range": [0.5, 1.0],
+  "intensity_levels": ["subtle", "medium", "strong"],
+  "render_cost_ms": 2.2,
+  "cost_tier": "low",
+  "is_signature": false,
+  "cooldown_scenes": 2,
+  "conflicts": ["fx_split_screen_ink"],
+  "fallback": null,
+  "params_schema": {"type": "object"},
+  "entrypoint": "PipParchmentInsetPlugin"
+}
