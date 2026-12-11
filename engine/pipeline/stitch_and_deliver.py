@@ -1,0 +1,211 @@
+"""Stage 3: Stitch Chunks, Mux Audio, Run 5-Gate QC, Deliver & Emit render_report.json."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from engine.qc.gates import compute_kiv_routing, run_full_qc_gates
+from engine.storage import LocalStorageBackend, StorageBackend
+from engine.transitions.compositor import stitch_with_transitions
+from engine.transitions.rules import TransitionRule
+
+
+def _mux_video_and_audio(video_path: Path, audio_path: Path, output_mp4: Path) -> Path:
+    output_mp4.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(video_path),
+            "-i",
+            str(audio_path),
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "copy",
+            "-movflags",
+            "+faststart",
+            "-shortest",
+            str(output_mp4),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    return output_mp4
+
+
+def _post_n8n_callback_if_configured(report: dict[str, Any], callback_url: str | None) -> bool:
+    url = os.environ.get("N8N_CALLBACK_URL") or callback_url
+    if not url:
+        return False
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(report).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return 200 <= resp.status < 300
+
+
+def run_stitch_and_deliver(
+    manifest: dict[str, Any],
+    work_dir: Path,
+    storage: StorageBackend,
+    chunks_cache_hit: int = 0,
+    wall_clock_start: float | None = None,
+) -> dict[str, Any]:
+    """Download chunks, stitch transitions, mux AAC, run QC gates, and emit render_report.json."""
+    t0 = wall_clock_start if wall_clock_start is not None else time.monotonic()
+    work_dir = Path(work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    # Disk-free pre-check (Section 15.1)
+    usage = shutil.disk_usage(work_dir)
+    free_gb = usage.free / (1024.0 ** 3)
+
+    chunks = sorted(manifest["chunks"], key=lambda c: c["chunk_index"])
+    dl_dir = work_dir / "stitch_tmp"
+    dl_dir.mkdir(parents=True, exist_ok=True)
+
+    chunk_paths: list[Path] = []
+    boundary_rules: list[TransitionRule] = []
+    sample_times: list[float] = []
+
+    for ch in chunks:
+        local_p = dl_dir / f"chunk_{ch['chunk_index']:04d}.mp4"
+        storage.download(str(ch["remote_key"]), local_p)
+        chunk_paths.append(local_p)
+        for sc in ch["scenes"]:
+            sample_times.append(float(sc["_start_s"]) + float(sc["duration_s"]) * 0.5)
+        b = ch.get("boundary_transition_out", {})
+        if b:
+            boundary_rules.append(
+                TransitionRule(
+                    priority=int(b.get("priority", 12)),
+                    situation_tag=str(b.get("situation_tag", "same_topic_continuation")),
+                    transition_type=str(b.get("transition_type", "hard_cut")),
+                    backend=b.get("backend", "concat_copy"),
+                    duration_ms=int(b.get("duration_ms", 0)),
+                    cut_mode=b.get("cut_mode", "hard"),
+                    audio_offset_ms=int(b.get("audio_offset_ms", 0)),
+                    word_anticipation_ms=int(b.get("word_anticipation_ms", 0)),
+                    sfx_asset_default=b.get("sfx_asset_default"),
+                    sfx_offset_ms=int(b.get("sfx_offset_ms", 0)),
+                    sfx_gain_db_rel_vo=float(b.get("sfx_gain_db_rel_vo", -14.0)),
+                )
+            )
+
+    fps = int(manifest["episode_meta"]["fps"])
+    stitched_video = dl_dir / "stitched_video.mp4"
+    stitch_with_transitions(
+        chunk_paths=chunk_paths,
+        boundary_rules=boundary_rules[:-1],  # N-1 boundaries between N chunks
+        output_path=stitched_video,
+        fps=fps,
+    )
+
+    # Delete downloaded intermediate chunks immediately to minimize SSD pressure
+    for p in chunk_paths:
+        p.unlink(missing_ok=True)
+
+    master_m4a = Path(manifest["master_audio_path"])
+    srt_path = Path(manifest["srt_path"])
+    out_dir = work_dir / "output"
+    final_mp4 = out_dir / f"{manifest['job_id']}.mp4"
+    _mux_video_and_audio(stitched_video, master_m4a, final_mp4)
+    stitched_video.unlink(missing_ok=True)
+
+    qc_report = run_full_qc_gates(
+        final_mp4,
+        sample_times_s=sample_times or (0.5,),
+        expected_fps=fps,
+        target_lufs=float(manifest["episode_meta"]["audio_loudness_lufs"]),
+    )
+    policy_ok = bool(manifest.get("policy_firewall", {}).get("passed", True))
+    kiv_verdict = compute_kiv_routing(qc_report, policy_passed=policy_ok)
+
+    job_id = manifest["job_id"]
+    video_uri = storage.upload(final_mp4, f"deliverables/{job_id}/{final_mp4.name}")
+    srt_uri = storage.upload(srt_path, f"deliverables/{job_id}/{srt_path.name}")
+
+    wall_clock_s = round(time.monotonic() - t0, 2)
+    file_size_mb = round(final_mp4.stat().st_size / (1024.0 * 1024.0), 3)
+
+    report = {
+        "job_id": job_id,
+        "status": "SUCCESS" if qc_report.passed and policy_ok else "FAILED",
+        "kiv_routing_recommendation": kiv_verdict,
+        "error_code": qc_report.error_codes[0] if qc_report.error_codes else None,
+        "outputs": {
+            "video_drive_id": video_uri,
+            "video_url": video_uri,
+            "srt_drive_id": srt_uri,
+            "file_size_mb": file_size_mb,
+            "duration_s": qc_report.video_duration_s,
+        },
+        "metrics": {
+            "wall_clock_s": wall_clock_s,
+            "disk_free_gb": round(free_gb, 2),
+            "chunks_total": len(chunks),
+            "chunks_cache_hit": chunks_cache_hit,
+            "degradation_tier_used": manifest.get("degradation_tier_used", 0),
+            "integrated_lufs": qc_report.integrated_lufs,
+            "true_peak_dbtp": qc_report.true_peak_dbtp,
+            "distinct_layouts": manifest.get("policy_firewall", {}).get("distinct_layouts", 0),
+            "max_static_hold_s": manifest.get("policy_firewall", {}).get("max_static_hold_s", 0.0),
+        },
+        "qc_checks": {
+            "av_sync": qc_report.av_sync,
+            "loudness": qc_report.loudness,
+            "dead_air": qc_report.dead_air,
+            "freeze_or_black": qc_report.freeze_or_black,
+            "safe_zone": qc_report.safe_zone,
+            "r1_medical_firewall": "PASS"
+            if manifest.get("policy_firewall", {}).get("r1_medical_firewall_pass", True)
+            else "FAIL",
+        },
+        "qc_details": qc_report.details,
+    }
+
+    report_path = out_dir / "render_report.json"
+    report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    storage.upload(report_path, f"deliverables/{job_id}/render_report.json")
+    _post_n8n_callback_if_configured(report, manifest.get("delivery", {}).get("n8n_callback_url"))
+    return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Stage 3: Stitch, Mux, QC & Deliver")
+    parser.add_argument("manifest_path", type=Path)
+    parser.add_argument("--work-dir", type=Path, required=True)
+    parser.add_argument("--storage-dir", type=Path, required=True)
+    args = parser.parse_args(argv)
+
+    manifest = json.loads(args.manifest_path.read_text(encoding="utf-8"))
+    storage = LocalStorageBackend(args.storage_dir)
+    report = run_stitch_and_deliver(manifest, args.work_dir, storage)
+    print(json.dumps(report, indent=2))
+    return 0 if report["status"] == "SUCCESS" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

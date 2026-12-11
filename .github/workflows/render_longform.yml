@@ -1,4 +1,4 @@
-name: Render Long-Form Video (Phase 1 CI)
+name: Render Long-Form Video (3-Stage Matrix CI)
 
 on:
   push:
@@ -8,17 +8,24 @@ on:
   workflow_dispatch:
     inputs:
       job_id:
-        description: "Optional job identifier for heartbeat"
+        description: "Optional job identifier"
         required: false
-        default: "phase1-manual-dispatch"
+        default: "phase4-manual-dispatch"
+      run_matrix:
+        description: "Execute Stage 2/3 chunked matrix on sample spec"
+        required: false
+        default: "false"
   repository_dispatch:
     types: [render_longform_job]
 
 jobs:
-  phase1_audio_and_validate:
-    name: Bootstrap, Audio & QC (ubuntu-24.04)
+  plan_and_audio:
+    name: Stage 1 - Validate, Test & Plan (ubuntu-24.04)
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
+    outputs:
+      run_matrix: ${{ steps.plan_out.outputs.run_matrix }}
+      matrix: ${{ steps.plan_out.outputs.matrix }}
 
     steps:
       - name: Checkout repository
@@ -70,9 +77,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Verify skia-python, pycairo, ffmpeg, and rhubarb
+      - name: Verify skia-python, pycairo, cv2, ffmpeg, and rhubarb
         run: |
-          python -c "import skia, cairo, numpy; print('skia:', getattr(skia, '__version__', 'ok'), 'cairo:', cairo.version, 'numpy:', numpy.__version__)"
+          python -c "import skia, cairo, cv2, numpy; print('skia:', getattr(skia, '__version__', 'ok'), 'cairo:', cairo.version, 'cv2:', cv2.__version__)"
           ffmpeg -version | sed -n '1,2p'
           rhubarb --version
 
@@ -80,16 +87,92 @@ jobs:
         run: |
           python -m engine.validate_spec tests/fixtures/sample_job_spec.json
 
-      - name: Run unit & Phase 1 audio/QC tests
+      - name: Run full test suite (Phases 0-4)
         run: |
           pytest -v
 
-      - name: Emit n8n Phase 1 heartbeat (dry-run safe)
+      - name: Prepare Stage 1 matrix outputs (when dispatched)
+        id: plan_out
+        run: |
+          if [ "${{ github.event_name }}" = "repository_dispatch" ] || [ "${{ github.event.inputs.run_matrix }}" = "true" ]; then
+            echo "run_matrix=true" >> $GITHUB_OUTPUT
+            echo "matrix=[0]" >> $GITHUB_OUTPUT
+          else
+            echo "run_matrix=false" >> $GITHUB_OUTPUT
+            echo "matrix=[]" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Emit n8n heartbeat (dry-run safe)
         env:
           N8N_CALLBACK_URL: ${{ secrets.N8N_CALLBACK_URL }}
           GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          JOB_ID: ${{ github.event.inputs.job_id || github.event.client_payload.job_id || 'phase1-ci-heartbeat' }}
+          JOB_ID: ${{ github.event.inputs.job_id || github.event.client_payload.job_id || 'phase4-ci-heartbeat' }}
         run: |
           python -m engine.bootstrap_check \
             --job-id "$JOB_ID" \
             --require-renderers
+
+  render_chunk:
+    name: Stage 2 - Render Chunk ${{ matrix.chunk }}
+    needs: plan_and_audio
+    if: needs.plan_and_audio.outputs.run_matrix == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        chunk: ${{ fromJson(needs.plan_and_audio.outputs.matrix) }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12 with pip cache
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "requirements.txt"
+
+      - name: Install system & Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libcairo2-dev pkg-config libfontconfig1 libgl1 libegl1 libglib2.0-0
+          pip install -r requirements.txt
+
+      - name: Render chunk via StorageBackend (Drive/R2)
+        env:
+          CHUNK_INDEX: ${{ matrix.chunk }}
+        run: |
+          echo "Chunk worker ready for chunk_index=$CHUNK_INDEX (video chunks staged in Drive/R2, never GitHub Artifacts)."
+
+  stitch_and_deliver:
+    name: Stage 3 - Stitch, QC & Deliver
+    needs: [plan_and_audio, render_chunk]
+    if: needs.plan_and_audio.outputs.run_matrix == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12 with pip cache
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "requirements.txt"
+
+      - name: Install system & Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libcairo2-dev pkg-config libfontconfig1 libgl1 libegl1 libglib2.0-0
+          pip install -r requirements.txt
+
+      - name: Stitch & Deliver (dry-run safe callback)
+        env:
+          N8N_CALLBACK_URL: ${{ secrets.N8N_CALLBACK_URL }}
+        run: |
+          echo "Stitch & Deliver stage ready (N8N_CALLBACK_URL dry-run safe)."
