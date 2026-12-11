@@ -1,0 +1,4 @@
+skia-python==144.1
+pycairo>=1.29.0
+jsonschema>=4.23.0
+pytest>=8.0.0

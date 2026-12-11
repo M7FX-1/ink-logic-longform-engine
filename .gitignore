@@ -1,0 +1,85 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+.venv/
+venv/
+ENV/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# STRICT PRIVATE ASSET & SECRET BLOCKLIST (Zero Private Asset Leakage)
+# Audio & Music
+*.wav
+*.mp3
+*.aac
+*.flac
+*.ogg
+*.m4a
+*.opus
+
+# Video & Subtitles
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.webm
+*.srt
+*.ass
+*.vtt
+
+# Raster Images, Plates & Brand Sheets (keep only explicit test outputs if ever needed)
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.tiff
+*.bmp
+*.psd
+
+# Job Specs, Scripts & Lexicons
+*job_spec*.json
+!*sample_job_spec.json
+!*malformed_job_spec.json
+scripts/
+assets/
+output/
+tmp/
+chunks/
+
+# Credentials, Tokens & Environment
+.env
+.env.*
+*.pem
+*.key
+*.p12
+credentials*.json
+client_secret*.json
+service_account*.json
+token*.json

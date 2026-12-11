@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.0",
+  "job_id": "",
+  "episode_meta": {
+    "title": "Malformed Fixture",
+    "pillar": "INVALID_PILLAR",
+    "seed": "not_an_int",
+    "target_resolution": [1920],
+    "fps": 24,
+    "audio_loudness_lufs": -14.0
+  },
+  "variety_constraints": {
+    "max_static_hold_s": 5.0
+  },
+  "chapters": [],
+  "delivery": {}
+}

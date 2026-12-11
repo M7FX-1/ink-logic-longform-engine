@@ -1,0 +1,114 @@
+{
+  "schema_version": "1.0.0",
+  "job_id": "SAMPLE-001-phase0-fixture",
+  "episode_meta": {
+    "title": "Sample Synthetic Test Episode",
+    "pillar": "R3_historical_blunders",
+    "seed": 20261211,
+    "target_resolution": [1920, 1080],
+    "fps": 30,
+    "audio_loudness_lufs": -14.0,
+    "subtitles_mode": "soft_srt_plus_hook_callouts"
+  },
+  "voice": {
+    "engine": "kokoro_82m",
+    "voice_id": "am_michael",
+    "speed": 1.0,
+    "pred_dur_pause_clamp_frames": 8,
+    "audio_source_url": null
+  },
+  "audio_bed": {
+    "room_tone_asset_id": "room_tone_paper_studio_01.wav",
+    "room_tone_db": -40.0,
+    "music_tracks": [
+      {
+        "asset_id": "yt_lib_curious_strings_04.wav",
+        "license_verified": "youtube_audio_library",
+        "start_s": 28.0,
+        "end_s": 120.0,
+        "base_gain_db": -22.0,
+        "duck_gain_db": -30.0
+      }
+    ]
+  },
+  "variety_constraints": {
+    "recent_episode_hooks": ["fx_ink_wipe_feathered", "fx_cam_punch_emphasis"],
+    "banned_opening_effect": "fx_ink_wipe_feathered",
+    "min_distinct_layouts": 6,
+    "max_static_hold_s": 2.5,
+    "r1_medical_advice_firewall": false
+  },
+  "assets": {
+    "paper_bg": "builtin://textures/warm_parchment_1080p.png"
+  },
+  "chapters": [
+    {
+      "chapter_id": "ch00_hook",
+      "title": "Cold Open",
+      "scenes": [
+        {
+          "scene_id": "s01_hook_premise",
+          "layout_archetype": "host_3a_editorial_inset",
+          "duration_s": 4.2,
+          "narration": {
+            "text": "In 1986, a city tried to break a harmless world record.",
+            "word_timings": [
+              { "id": "w_001", "word": "In", "start_s": 0.0, "end_s": 0.14 },
+              { "id": "w_002", "word": "1986,", "start_s": 0.14, "end_s": 0.62 }
+            ]
+          },
+          "characters": [
+            {
+              "actor_id": "host_3a",
+              "rig_type": "layered_anchor_3a",
+              "acting_mode": "lip_sync",
+              "anchor_xy": [0.22, 0.58],
+              "scale": 0.92,
+              "expression_beats": [
+                {
+                  "start_s": 0.0,
+                  "emotion": "curious",
+                  "intensity": 0.65,
+                  "pose": "open_palm_explain"
+                },
+                {
+                  "start_s": 2.4,
+                  "emotion": "sarcastic",
+                  "intensity": 0.7,
+                  "pose": "slight_shrug"
+                }
+              ]
+            }
+          ],
+          "props": [],
+          "effects": [
+            {
+              "effect_id": "fx_cam_ken_burns_drift",
+              "start_s": 0.0,
+              "duration_s": 4.2,
+              "intensity": "subtle",
+              "params": { "zoom_start": 1.0, "zoom_end": 1.04 }
+            }
+          ],
+          "burn_in_callout": {
+            "enabled": true,
+            "style": "editorial_ink_underline",
+            "text": "1,500,000 BALLOONS",
+            "anchor_word_id": "w_002"
+          },
+          "transition_out": {
+            "situation_tag": "hook_cold_open_beat",
+            "type": "hard_cut",
+            "duration_ms": 0,
+            "alignment": { "mode": "hard", "audio_offset_ms": 0, "word_anticipation_ms": -50 },
+            "sfx": { "asset_id": "paper_click_dry_01.wav", "peak_offset_ms": 20, "gain_db_rel_vo": -10.0 }
+          }
+        }
+      ]
+    }
+  ],
+  "delivery": {
+    "drive_folder_id": "example_private_drive_folder_id",
+    "n8n_callback_url": null
+  }
+}
