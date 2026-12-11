@@ -31,14 +31,16 @@ jobs:
           cache: "pip"
           cache-dependency-path: "requirements.txt"
 
-      - name: Install system dependencies (ffmpeg & cairo)
+      - name: Install system dependencies (ffmpeg, cairo, gl)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             ffmpeg \
             libcairo2-dev \
             pkg-config \
-            libfontconfig1
+            libfontconfig1 \
+            libgl1 \
+            libglib2.0-0
 
       - name: Install Python dependencies
         run: |
@@ -48,7 +50,7 @@ jobs:
       - name: Verify skia-python, pycairo, and ffmpeg
         run: |
           python -c "import skia, cairo; print('skia:', getattr(skia, '__version__', 'ok'), 'cairo:', cairo.version)"
-          ffmpeg -version | head -n 2
+          ffmpeg -version | sed -n '1,2p'
 
       - name: Validate sample job_spec.json
         run: |
