@@ -249,15 +249,46 @@ jobs:
           DRIVE_FOLDER_ID: ${{ needs.plan_and_audio.outputs.drive_folder_id }}
           HAS_DRIVE: ${{ needs.plan_and_audio.outputs.has_drive }}
         run: |
+          mkdir -p /tmp/stage2_work
           if [ "$HAS_DRIVE" = "true" ]; then
+            set -o pipefail
             python -m engine.pipeline.render_chunk \
               --manifest-remote-key "$MANIFEST_KEY" \
               --chunk-index "$CHUNK_INDEX" \
               --work-dir /tmp/stage2_work \
-              --drive-folder-id "$DRIVE_FOLDER_ID"
+              --drive-folder-id "$DRIVE_FOLDER_ID" 2>&1 | tee /tmp/stage2_work/stage2.log
           else
             echo "Dry-run mode (no GDRIVE_CREDENTIALS_JSON / job_spec_drive_id): skipping Drive chunk upload for chunk $CHUNK_INDEX."
           fi
+
+      - name: Report Stage 2 failure to n8n
+        if: failure()
+        env:
+          N8N_CALLBACK_URL: ${{ github.event.client_payload.callback_url || secrets.N8N_CALLBACK_URL }}
+          GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          JOB_ID: ${{ needs.plan_and_audio.outputs.job_id }}
+          CHUNK_INDEX: ${{ matrix.chunk }}
+        run: |
+          python - << 'PYEOF'
+          import json, os, urllib.request
+          from pathlib import Path
+          url = os.environ.get("N8N_CALLBACK_URL", "").strip()
+          if not url:
+              raise SystemExit(0)
+          log_path = Path("/tmp/stage2_work/stage2.log")
+          tail = log_path.read_text(encoding="utf-8", errors="replace")[-3000:] if log_path.is_file() else "no stage2.log"
+          payload = {
+              "job_id": os.environ.get("JOB_ID", "unknown"),
+              "status": "FAILED",
+              "kiv_routing_recommendation": "REPAIR_OR_REJECT",
+              "error_code": f"ERR_STAGE2_CHUNK_{os.environ.get('CHUNK_INDEX', '?')}",
+              "run_url": os.environ.get("GITHUB_RUN_URL", ""),
+              "stage2_log_tail": tail,
+          }
+          req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json", "User-Agent": "ink-logic-longform-engine/0.1.0"}, method="POST")
+          with urllib.request.urlopen(req, timeout=15) as resp:
+              print("Failure callback status:", resp.status)
+          PYEOF
 
   stitch_and_deliver:
     name: Stage 3 - Stitch, QC & Deliver
