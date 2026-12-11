@@ -208,6 +208,15 @@
     },
     "assets": {
       "type": "object",
+      "properties": {
+        "host_3a_sprites": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
       "additionalProperties": {
         "type": "string",
         "minLength": 1
