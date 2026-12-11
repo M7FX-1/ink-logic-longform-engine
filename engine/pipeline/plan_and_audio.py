@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import math
 import wave
 from dataclasses import asdict
 from pathlib import Path
@@ -13,9 +12,12 @@ from typing import Any, Sequence
 
 import numpy as np
 
+from engine.audio.align_fallback import align_external_wav
 from engine.audio.captions import emit_srt
 from engine.audio.mixer import master_audio_mix
-from engine.audio.visemes import WordTiming
+from engine.audio.qc import measure_speech_modulation
+from engine.audio.tts_kokoro import synthesize_with_kokoro
+from engine.audio.visemes import VisemeCue, WordTiming
 from engine.effects.governor import (
     EffectEvent,
     VarietyHistory,
@@ -24,7 +26,7 @@ from engine.effects.governor import (
 )
 from engine.effects.registry import EffectRegistry
 from engine.policy.firewall import run_policy_firewall
-from engine.storage import GoogleDriveStorageBackend, LocalStorageBackend, StorageBackend, build_storage_backend
+from engine.storage import GoogleDriveStorageBackend, StorageBackend, build_storage_backend
 from engine.transitions.rules import compute_audio_sfx_placements, resolve_transition
 from engine.validate_spec import validate_job_spec_file
 
@@ -52,17 +54,16 @@ def _synthesize_deterministic_narration_wav(
     output_wav: Path,
     sample_rate: int = 24000,
 ) -> Path:
-    """Synthesize deterministic speech-cadence test narration WAV when external audio is absent."""
+    """Synthesize deterministic speech-cadence test narration WAV (unit tests only)."""
     n_samples = max(1, int(round(duration_s * sample_rate)))
     t = np.arange(n_samples, dtype=np.float32) / float(sample_rate)
-    # Continuous subtle carrier + syllable bursts aligned to word_timings (zero >2.5s dead air)
-    sig = 0.08 * np.sin(2.0 * np.pi * 155.0 * t) + 0.04 * np.sin(2.0 * np.pi * 310.0 * t)
+    sig = 0.05 * np.sin(2.0 * np.pi * 155.0 * t) + 0.025 * np.sin(2.0 * np.pi * 310.0 * t)
     for wt in word_timings:
         i0 = max(0, min(n_samples, int(round(wt.start_s * sample_rate))))
         i1 = max(i0, min(n_samples, int(round(wt.end_s * sample_rate))))
         if i1 > i0:
             env = np.hanning(i1 - i0).astype(np.float32)
-            sig[i0:i1] += 0.28 * env * np.sin(2.0 * np.pi * 210.0 * t[i0:i1])
+            sig[i0:i1] += 0.35 * env * np.sin(2.0 * np.pi * 210.0 * t[i0:i1])
 
     pcm = np.clip(sig * 22000.0, -32767, 32767).astype(np.int16)
     output_wav.parent.mkdir(parents=True, exist_ok=True)
@@ -72,6 +73,171 @@ def _synthesize_deterministic_narration_wav(
         wf.setframerate(sample_rate)
         wf.writeframes(pcm.tobytes())
     return output_wav
+
+
+def _stretch_scene_effects(sc: dict[str, Any], old_dur_s: float, new_dur_s: float) -> None:
+    updated_effects = []
+    for eff in sc.get("effects", []):
+        eff_copy = dict(eff)
+        es = float(eff_copy.get("start_s", 0.0))
+        ed = float(eff_copy.get("duration_s", old_dur_s))
+        if es <= 0.05 and ed >= old_dur_s - 0.15:
+            eff_copy["duration_s"] = new_dur_s
+        else:
+            eff_copy["duration_s"] = min(ed, max(0.2, new_dur_s - es))
+        updated_effects.append(eff_copy)
+    sc["effects"] = updated_effects
+
+
+def _align_gemini_charon_wav_to_scenes(
+    wav_path: Path,
+    scenes: list[dict[str, Any]],
+    audio_dir: Path,
+) -> tuple[list[WordTiming], list[VisemeCue]]:
+    """Run faster-whisper + Rhubarb v1.14.0 on Gemini Charon WAV and map timings onto scenes."""
+    import soundfile as sf  # type: ignore[import-not-found]
+
+    info = sf.info(str(wav_path))
+    total_wav_dur = float(info.duration)
+    if total_wav_dur <= 0.1:
+        raise RuntimeError("ERR_TTS_FAILED: Gemini Charon WAV duration is <= 0.1s")
+
+    transcript_text = "\n".join(str((sc.get("narration") or {}).get("text") or "").strip() for sc in scenes).strip()
+    transcript_path = audio_dir / "transcript.txt"
+    transcript_path.write_text(transcript_text, encoding="utf-8")
+
+    try:
+        aligned = align_external_wav(wav_path=wav_path, transcript_path=transcript_path)
+    except Exception as exc:
+        raise RuntimeError(f"ERR_TTS_FAILED: faster-whisper/Rhubarb alignment failed: {exc}") from exc
+
+    all_words = aligned.word_timings
+    all_visemes = aligned.visemes
+    if not all_words:
+        raise RuntimeError("ERR_TTS_FAILED: faster-whisper extracted zero spoken words from Charon WAV")
+
+    script_counts = [max(1, len(str((sc.get("narration") or {}).get("text") or "").split())) for sc in scenes]
+    total_script_words = sum(script_counts)
+    n_aligned = len(all_words)
+
+    boundaries: list[float] = [0.0]
+    word_cursor = 0
+    for idx in range(len(scenes) - 1):
+        take = max(1, int(round(n_aligned * (script_counts[idx] / float(total_script_words)))))
+        next_cursor = min(n_aligned - (len(scenes) - 1 - idx), word_cursor + take)
+        w_end = all_words[next_cursor - 1].end_s
+        w_next = all_words[next_cursor].start_s
+        b_time = max(boundaries[-1] + 0.5, min(total_wav_dur - 0.5, 0.5 * (w_end + w_next)))
+        boundaries.append(round(b_time, 4))
+        word_cursor = next_cursor
+    boundaries.append(round(total_wav_dur, 4))
+
+    for idx, sc in enumerate(scenes):
+        s0, s1 = boundaries[idx], boundaries[idx + 1]
+        old_dur = float(sc.get("duration_s", 1.0))
+        new_dur = round(max(0.5, s1 - s0), 4)
+        sc["duration_s"] = new_dur
+
+        sc_words = [
+            {
+                "id": wt.id,
+                "word": wt.word,
+                "start_s": round(max(0.0, wt.start_s - s0), 4),
+                "end_s": round(min(new_dur, max(0.02, wt.end_s - s0)), 4),
+            }
+            for wt in all_words
+            if s0 - 0.02 <= wt.start_s < s1 - 0.01
+        ]
+        sc_visemes = [
+            {
+                "start_s": round(max(0.0, v.start_s - s0), 4),
+                "end_s": round(min(new_dur, v.end_s - s0), 4),
+                "viseme": v.viseme,
+            }
+            for v in all_visemes
+            if v.end_s > s0 and v.start_s < s1
+        ]
+        narration = dict(sc.get("narration") or {})
+        narration["word_timings"] = sc_words
+        narration["visemes"] = sc_visemes
+        sc["narration"] = narration
+        _stretch_scene_effects(sc, old_dur, new_dur)
+
+    return all_words, all_visemes
+
+
+def _synthesize_scenes_with_kokoro(
+    scenes: list[dict[str, Any]],
+    audio_dir: Path,
+    voice_id: str,
+    speed: float,
+    max_pause_frames: int,
+    scene_pad_s: float = 0.25,
+) -> Path:
+    """Synthesize every scene's English narration with Kokoro-82M and align durations/timings."""
+    import soundfile as sf  # type: ignore[import-not-found]
+
+    scene_wavs_dir = audio_dir / "kokoro_scenes"
+    scene_wavs_dir.mkdir(parents=True, exist_ok=True)
+
+    concat_chunks: list[np.ndarray] = []
+    target_sr: int | None = None
+
+    for idx, sc in enumerate(scenes):
+        narration = dict(sc.get("narration") or {})
+        text = str(narration.get("text") or "").strip()
+        if not text:
+            raise RuntimeError(f"ERR_TTS_FAILED: Scene {sc.get('scene_id', idx)} has empty narration text")
+
+        scene_wav = scene_wavs_dir / f"scene_{idx:03d}.wav"
+        try:
+            res = synthesize_with_kokoro(
+                text=text,
+                output_wav=scene_wav,
+                voice_id=voice_id,
+                speed=speed,
+                max_pause_frames=max_pause_frames,
+            )
+        except Exception as exc:
+            if "ERR_TTS_FAILED" in str(exc):
+                raise
+            raise RuntimeError(f"ERR_TTS_FAILED: Kokoro synthesis failed on scene {sc.get('scene_id', idx)}: {exc}") from exc
+
+        data, sr = sf.read(str(scene_wav), dtype="float32")
+        if data.ndim > 1:
+            data = np.mean(data, axis=1)
+        if target_sr is None:
+            target_sr = int(sr)
+        elif int(sr) != target_sr:
+            raise RuntimeError(f"ERR_TTS_FAILED: Mismatched Kokoro sample rate {sr} != {target_sr}")
+
+        pad_samples = int(round(scene_pad_s * target_sr))
+        if pad_samples > 0:
+            data = np.concatenate([data, np.zeros(pad_samples, dtype=np.float32)])
+        concat_chunks.append(data)
+
+        old_dur_s = float(sc.get("duration_s", 1.0))
+        new_dur_s = round(len(data) / float(target_sr), 4)
+        sc["duration_s"] = new_dur_s
+
+        narration["word_timings"] = [
+            {"id": wt.id, "word": wt.word, "start_s": wt.start_s, "end_s": wt.end_s}
+            for wt in res.word_timings
+        ]
+        narration["visemes"] = [
+            {"start_s": round(v.start_s, 4), "end_s": round(v.end_s, 4), "viseme": v.viseme}
+            for v in res.visemes
+        ]
+        sc["narration"] = narration
+        _stretch_scene_effects(sc, old_dur_s, new_dur_s)
+
+    if not concat_chunks or target_sr is None:
+        raise RuntimeError("ERR_TTS_FAILED: No scenes synthesized")
+
+    full_audio = np.concatenate(concat_chunks)
+    out_wav = audio_dir / "narration_kokoro.wav"
+    sf.write(str(out_wav), full_audio, target_sr)
+    return out_wav
 
 
 def _collect_word_timings(scenes: Sequence[dict[str, Any]]) -> list[WordTiming]:
@@ -116,6 +282,7 @@ def run_plan_and_audio(
     narration_wav: Path | None = None,
     plugins_dir: Path | None = None,
     engine_version: str = ENGINE_VERSION,
+    allow_synthetic_test_audio: bool = False,
 ) -> dict[str, Any]:
     """Execute Stage 1 (plan_and_audio) and write plan_manifest.json + chunks_matrix.json."""
     work_dir = Path(work_dir)
@@ -132,7 +299,57 @@ def run_plan_and_audio(
         for sc in ch.get("scenes", []):
             all_scenes.append(dict(sc))
 
-    # Govern effects & apply 4-tier CPU degradation per scene
+    audio_dir = work_dir / "audio"
+    audio_dir.mkdir(parents=True, exist_ok=True)
+
+    voice_cfg = spec.get("voice", {})
+    voice_engine = str(voice_cfg.get("engine", "gemini_charon"))
+    tts_mode = "external_wav"
+
+    if narration_wav is None:
+        if allow_synthetic_test_audio:
+            tts_mode = "synthetic_test"
+        elif voice_engine in ("gemini_charon", "gemini_tts_charon", "external_wav"):
+            tts_mode = voice_engine
+            src_url = str(voice_cfg.get("audio_source_url") or "").strip()
+            if not src_url:
+                raise RuntimeError(
+                    f"ERR_TTS_FAILED: voice.audio_source_url is required when voice.engine='{voice_engine}'"
+                )
+            local_raw = audio_dir / "narration_source_raw"
+            local_wav = audio_dir / "narration_charon.wav"
+            if src_url.startswith("drive://"):
+                file_id = src_url.split("drive://", 1)[1].strip()
+                if storage is None or not hasattr(storage, "download_by_id"):
+                    raise RuntimeError("ERR_TTS_FAILED: Drive storage backend required to fetch audio_source_url")
+                storage.download_by_id(file_id, local_raw)
+                import subprocess
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                        "-i", str(local_raw), "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", str(local_wav),
+                    ],
+                    check=True,
+                    timeout=120,
+                )
+                narration_wav = local_wav
+            elif Path(src_url).is_file():
+                narration_wav = Path(src_url)
+            else:
+                raise RuntimeError(f"ERR_TTS_FAILED: voice.audio_source_url not found: {src_url}")
+            _align_gemini_charon_wav_to_scenes(narration_wav, all_scenes, audio_dir)
+        elif voice_engine == "kokoro_82m":
+            tts_mode = "kokoro_82m"
+            narration_wav = _synthesize_scenes_with_kokoro(
+                scenes=all_scenes,
+                audio_dir=audio_dir,
+                voice_id=str(voice_cfg.get("voice_id", "am_michael")),
+                speed=float(voice_cfg.get("speed", 1.0)),
+                max_pause_frames=int(voice_cfg.get("pred_dur_pause_clamp_frames", 8)),
+            )
+        else:
+            raise RuntimeError(f"ERR_TTS_FAILED: Unsupported voice.engine '{voice_engine}'")
+
     max_tier_used = 0
     cursor_s = 0.0
     governed_scenes: list[dict[str, Any]] = []
@@ -179,9 +396,6 @@ def run_plan_and_audio(
     word_timings = _collect_word_timings(governed_scenes)
     sfx_placements = compute_audio_sfx_placements(governed_scenes)
 
-    # Master audio + emit UTF-8 .srt
-    audio_dir = work_dir / "audio"
-    audio_dir.mkdir(parents=True, exist_ok=True)
     if narration_wav is None:
         narration_wav = _synthesize_deterministic_narration_wav(
             word_timings=word_timings,
@@ -195,17 +409,24 @@ def run_plan_and_audio(
         word_timings=word_timings,
         duration_s=total_duration_s,
     )
+    speech_mod = measure_speech_modulation(master_m4a)
+    if not allow_synthetic_test_audio and (
+        speech_mod.rms_std_db < 2.5 or speech_mod.dynamic_range_db < 8.0
+    ):
+        raise RuntimeError(
+            "ERR_SYNTHETIC_OR_SILENT_AUDIO: "
+            f"rms_std_db={speech_mod.rms_std_db:.2f}, dynamic_range_db={speech_mod.dynamic_range_db:.2f}"
+        )
+
     srt_path = audio_dir / "episode.srt"
     emit_srt(word_timings, srt_path)
 
-    # Asset hashes for content-addressed chunk keys
     assets = spec.get("assets", {})
     asset_hashes = {
         k: hashlib.sha256(str(v).encode("utf-8")).hexdigest()[:12]
         for k, v in assets.items()
     }
 
-    # Slice timeline into chunk manifests (<= chunk_duration_s per chunk, aligned to scene boundaries)
     chunks: list[dict[str, Any]] = []
     cur_scenes: list[dict[str, Any]] = []
     cur_dur = 0.0
@@ -263,10 +484,12 @@ def run_plan_and_audio(
         storage.upload(master_m4a, f"jobs/{spec['job_id']}/master.m4a")
         storage.upload(srt_path, f"jobs/{spec['job_id']}/episode.srt")
 
+    words_per_sec = round(len(word_timings) / max(0.1, total_duration_s), 3)
     manifest = {
         "engine_version": engine_version,
         "job_id": spec["job_id"],
         "episode_meta": spec["episode_meta"],
+        "assets": assets,
         "delivery": spec["delivery"],
         "total_duration_s": total_duration_s,
         "master_audio_path": str(master_m4a),
@@ -274,6 +497,14 @@ def run_plan_and_audio(
         "mastering_metrics": {
             "measured_i": mastering.measured_i,
             "measured_tp": mastering.measured_tp,
+        },
+        "speech_metrics": {
+            "tts_engine": tts_mode,
+            "total_words": len(word_timings),
+            "words_per_sec": words_per_sec,
+            "rms_std_db": speech_mod.rms_std_db,
+            "dynamic_range_db": speech_mod.dynamic_range_db,
+            "active_speech_ratio": speech_mod.active_speech_ratio,
         },
         "policy_firewall": asdict(firewall_report),
         "degradation_tier_used": max_tier_used,
@@ -303,6 +534,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--storage-dir", type=Path, default=None)
     parser.add_argument("--drive-folder-id", type=str, default=None)
     parser.add_argument("--chunk-duration-s", type=float, default=60.0)
+    parser.add_argument("--allow-synthetic-test-audio", action="store_true", default=False)
     args = parser.parse_args(argv)
 
     storage = (
@@ -324,6 +556,7 @@ def main(argv: list[str] | None = None) -> int:
         work_dir=args.work_dir,
         storage=storage,
         chunk_duration_s=args.chunk_duration_s,
+        allow_synthetic_test_audio=args.allow_synthetic_test_audio,
     )
     print(json.dumps({"job_id": manifest["job_id"], "chunks": len(manifest["chunks"])}, indent=2))
     return 0
