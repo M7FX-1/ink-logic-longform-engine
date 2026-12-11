@@ -1,4 +1,4 @@
-name: Render Long-Form Video (Phase 0 CI Skeleton)
+name: Render Long-Form Video (Phase 1 CI)
 
 on:
   push:
@@ -10,13 +10,13 @@ on:
       job_id:
         description: "Optional job identifier for heartbeat"
         required: false
-        default: "phase0-manual-dispatch"
+        default: "phase1-manual-dispatch"
   repository_dispatch:
     types: [render_longform_job]
 
 jobs:
-  phase0_bootstrap_and_validate:
-    name: Bootstrap & Validate (ubuntu-24.04)
+  phase1_audio_and_validate:
+    name: Bootstrap, Audio & QC (ubuntu-24.04)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
 
@@ -31,7 +31,7 @@ jobs:
           cache: "pip"
           cache-dependency-path: "requirements.txt"
 
-      - name: Install system dependencies (ffmpeg, cairo, gl, egl)
+      - name: Install system dependencies (ffmpeg, cairo, gl, egl, unzip)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -41,31 +41,54 @@ jobs:
             libfontconfig1 \
             libgl1 \
             libegl1 \
-            libglib2.0-0
+            libglib2.0-0 \
+            unzip
+
+      - name: Cache and install Rhubarb Lip Sync v1.14.0
+        id: cache_rhubarb
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/rhubarb-1.14.0
+          key: rhubarb-lip-sync-1.14.0-linux
+
+      - name: Download Rhubarb Lip Sync v1.14.0 if cache miss
+        if: steps.cache_rhubarb.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.local/rhubarb-1.14.0
+          curl -sSL -o /tmp/rhubarb.zip \
+            https://github.com/DanielSWolf/rhubarb-lip-sync/releases/download/v1.14.0/Rhubarb-Lip-Sync-1.14.0-Linux.zip
+          unzip -q /tmp/rhubarb.zip -d ~/.local/rhubarb-1.14.0
+          rm -f /tmp/rhubarb.zip
+
+      - name: Add Rhubarb Lip Sync to PATH
+        run: |
+          RHUBARB_DIR=$(find ~/.local/rhubarb-1.14.0 -maxdepth 2 -name "rhubarb" -type f -exec dirname {} \; | head -n 1)
+          echo "$RHUBARB_DIR" >> $GITHUB_PATH
 
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Verify skia-python, pycairo, and ffmpeg
+      - name: Verify skia-python, pycairo, ffmpeg, and rhubarb
         run: |
-          python -c "import skia, cairo; print('skia:', getattr(skia, '__version__', 'ok'), 'cairo:', cairo.version)"
+          python -c "import skia, cairo, numpy; print('skia:', getattr(skia, '__version__', 'ok'), 'cairo:', cairo.version, 'numpy:', numpy.__version__)"
           ffmpeg -version | sed -n '1,2p'
+          rhubarb --version
 
       - name: Validate sample job_spec.json
         run: |
           python -m engine.validate_spec tests/fixtures/sample_job_spec.json
 
-      - name: Run unit tests
+      - name: Run unit & Phase 1 audio/QC tests
         run: |
           pytest -v
 
-      - name: Emit n8n Phase 0 heartbeat (dry-run safe)
+      - name: Emit n8n Phase 1 heartbeat (dry-run safe)
         env:
           N8N_CALLBACK_URL: ${{ secrets.N8N_CALLBACK_URL }}
           GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          JOB_ID: ${{ github.event.inputs.job_id || github.event.client_payload.job_id || 'phase0-ci-heartbeat' }}
+          JOB_ID: ${{ github.event.inputs.job_id || github.event.client_payload.job_id || 'phase1-ci-heartbeat' }}
         run: |
           python -m engine.bootstrap_check \
             --job-id "$JOB_ID" \
