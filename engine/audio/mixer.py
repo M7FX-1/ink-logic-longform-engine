@@ -18,7 +18,7 @@ from engine.audio.visemes import WordTiming
 TARGET_SAMPLE_RATE = 48000
 TARGET_CHANNELS = 2
 TARGET_LUFS = -14.0
-TARGET_TP_DB = -1.0
+TARGET_TP_DB = -2.0
 TARGET_LRA = 11.0
 
 
@@ -50,14 +50,23 @@ def compute_ducking_envelope(
     phrase_merge_gap_s: float = 1.200,
     release_s: float = 0.800,
 ) -> np.ndarray:
-    """Compute smooth linear-amplitude music ducking envelope from word timestamps."""
+    """Compute smooth linear-amplitude music ducking envelope from word timestamps.
+
+    Parameters match Section 9.3:
+      - 200 ms lookahead
+      - 400 ms hold
+      - 1.2 s phrase merge (eliminates inter-sentence pumping)
+      - 800 ms release
+    """
     n_samples = max(1, int(round(duration_s * sample_rate)))
     base_lin = float(10.0 ** (base_gain_db / 20.0))
+    duck_lin = float(10.0 ** (duck_gain_db / 20.0))
 
     words = sorted((w for w in word_timings if w.end_s > w.start_s), key=lambda w: w.start_s)
     if not words:
         return np.full(n_samples, base_lin, dtype=np.float32)
 
+    # Merge adjacent words/sentences separated by <= phrase_merge_gap_s
     merged_spans: list[tuple[float, float]] = []
     cur_start, cur_end = words[0].start_s, words[0].end_s
     for w in words[1:]:
@@ -70,6 +79,7 @@ def compute_ducking_envelope(
 
     gain_db_env = np.full(n_samples, base_gain_db, dtype=np.float32)
     attack_samples = max(1, int(round(lookahead_s * sample_rate)))
+    release_samples = max(1, int(round(release_s * sample_rate)))
 
     for span_start, span_end in merged_spans:
         duck_start_s = max(0.0, span_start - lookahead_s)
@@ -81,6 +91,7 @@ def compute_ducking_envelope(
         i_hold_end = min(n_samples, int(round(hold_end_s * sample_rate)))
         i_rel_end = min(n_samples, int(round(rel_end_s * sample_rate)))
 
+        # Smooth cosine attack (lookahead)
         if i_speech_start > i_duck_start:
             t = np.linspace(0.0, np.pi, i_speech_start - i_duck_start, dtype=np.float32)
             ramp = 0.5 * (1.0 - np.cos(t))
@@ -89,15 +100,18 @@ def compute_ducking_envelope(
                 gain_db_env[i_duck_start:i_speech_start], attack_curve
             )
 
+        # Hold region
         if i_hold_end > i_speech_start:
             gain_db_env[i_speech_start:i_hold_end] = np.minimum(
                 gain_db_env[i_speech_start:i_hold_end], duck_gain_db
             )
 
+        # Smooth cosine release
         if i_rel_end > i_hold_end:
             t = np.linspace(0.0, np.pi, i_rel_end - i_hold_end, dtype=np.float32)
             ramp = 0.5 * (1.0 - np.cos(t))
             rel_curve = duck_gain_db + (base_gain_db - duck_gain_db) * ramp
+            # Only apply where not already ducked lower by next span
             gain_db_env[i_hold_end:i_rel_end] = np.minimum(
                 gain_db_env[i_hold_end:i_rel_end], rel_curve
             )
@@ -299,6 +313,7 @@ def master_audio_mix(
             timeout=300,
         )
 
+        # Pass 1: Measure EBU R128 loudness stats
         pass1 = subprocess.run(
             [
                 "ffmpeg",
@@ -318,6 +333,7 @@ def master_audio_mix(
         )
         stats = _parse_loudnorm_json(pass1.stderr)
 
+        # Pass 2: Linear loudnorm + explicit -ar 48000 -> AAC 192k
         output_m4a.parent.mkdir(parents=True, exist_ok=True)
         loudnorm_pass2 = (
             f"loudnorm=I={TARGET_LUFS}:TP={TARGET_TP_DB}:LRA={TARGET_LRA}:linear=true:"
