@@ -143,12 +143,14 @@ jobs:
           RUN_MATRIX_INPUT: ${{ github.event.inputs.run_matrix || 'false' }}
         run: |
           echo "drive_folder_id=$DRIVE_FOLDER_ID" >> $GITHUB_OUTPUT
+          mkdir -p /tmp/stage1_work
           if [ "${{ github.event_name }}" = "repository_dispatch" ] || [ -n "$JOB_SPEC_DRIVE_ID" ] || [ "$RUN_MATRIX_INPUT" = "true" ]; then
             if [ -n "$JOB_SPEC_DRIVE_ID" ] && [ -n "$GDRIVE_CREDENTIALS_JSON" ]; then
+              set -o pipefail
               python -m engine.pipeline.plan_and_audio \
                 --job-spec-drive-id "$JOB_SPEC_DRIVE_ID" \
                 --work-dir /tmp/stage1_work \
-                --drive-folder-id "$DRIVE_FOLDER_ID"
+                --drive-folder-id "$DRIVE_FOLDER_ID" 2>&1 | tee /tmp/stage1_work/stage1.log
               echo "has_drive=true" >> $GITHUB_OUTPUT
             else
               python -m engine.pipeline.plan_and_audio \
@@ -171,6 +173,34 @@ jobs:
             echo "manifest_remote_key=" >> $GITHUB_OUTPUT
             echo "matrix=[]" >> $GITHUB_OUTPUT
           fi
+
+      - name: Report Stage 1 failure to n8n
+        if: failure()
+        env:
+          N8N_CALLBACK_URL: ${{ github.event.client_payload.callback_url || secrets.N8N_CALLBACK_URL }}
+          GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          JOB_ID: ${{ github.event.client_payload.job_id || github.event.inputs.job_id || 'phase5-ci' }}
+        run: |
+          python - << 'PYEOF'
+          import json, os, urllib.request
+          from pathlib import Path
+          url = os.environ.get("N8N_CALLBACK_URL", "").strip()
+          if not url:
+              raise SystemExit(0)
+          log_path = Path("/tmp/stage1_work/stage1.log")
+          tail = log_path.read_text(encoding="utf-8", errors="replace")[-3000:] if log_path.is_file() else "no stage1.log"
+          payload = {
+              "job_id": os.environ.get("JOB_ID", "unknown"),
+              "status": "FAILED",
+              "kiv_routing_recommendation": "REPAIR_OR_REJECT",
+              "error_code": "ERR_STAGE1_FAILED",
+              "run_url": os.environ.get("GITHUB_RUN_URL", ""),
+              "stage1_log_tail": tail,
+          }
+          req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json", "User-Agent": "ink-logic-longform-engine/0.1.0"}, method="POST")
+          with urllib.request.urlopen(req, timeout=15) as resp:
+              print("Failure callback status:", resp.status)
+          PYEOF
 
       - name: Emit n8n heartbeat (dry-run safe)
         env:
