@@ -73,6 +73,29 @@ def run_rhubarb_lipsync(
     return parse_rhubarb_json(payload, min_hold_s=min_hold_s)
 
 
+def _load_audio_16k_mono_f32(wav_path: Path):
+    """Decode any audio file to 16 kHz mono float32 numpy array without PyAV."""
+    import tempfile
+    import numpy as np
+    import soundfile as sf  # type: ignore[import-not-found]
+
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=True) as tmp:
+        tmp_path = Path(tmp.name)
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-i", str(wav_path), "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+                str(tmp_path),
+            ],
+            check=True,
+            timeout=120,
+        )
+        audio, _sr = sf.read(str(tmp_path), dtype="float32")
+    if audio.ndim > 1:
+        audio = np.mean(audio, axis=1).astype(np.float32)
+    return audio.astype(np.float32, copy=False)
+
+
 def extract_words_faster_whisper(
     wav_path: Path,
     model_size: str = "small",
@@ -83,10 +106,11 @@ def extract_words_faster_whisper(
     """Run faster-whisper CPU int8 forced word-level timestamp extraction."""
     from faster_whisper import BatchedInferencePipeline, WhisperModel  # type: ignore[import-not-found]
 
+    audio_16k = _load_audio_16k_mono_f32(Path(wav_path))
     model = WhisperModel(model_size, device="cpu", compute_type=compute_type)
     batched = BatchedInferencePipeline(model=model)
     segments, _ = batched.transcribe(
-        str(wav_path),
+        audio_16k,
         batch_size=batch_size,
         language=language,
         word_timestamps=True,
