@@ -24,7 +24,6 @@ from engine.render.pipe import FFmpegVideoPipe
 from engine.scene.primitives import (
     CRIMSON_INK,
     INK_DARK,
-    INK_MUTED,
     PAPER_BASE,
     PAPER_WARM_WASH,
     CameraState,
@@ -44,6 +43,37 @@ from engine.scene.primitives import (
 )
 from engine.storage import StorageBackend, build_storage_backend
 
+# Only camera-transform and subtle color/atmosphere effects may run on illustrated scenes.
+ALLOWED_ILLUSTRATED_EFFECTS: frozenset[str] = frozenset(
+    {
+        "fx_cam_ken_burns_drift",
+        "fx_cam_punch_emphasis",
+        "fx_sepia_age_wash",
+    }
+)
+
+SPRITE_EMOTION_MAP: dict[str, str] = {
+    "neutral": "neutral",
+    "calm": "neutral",
+    "explaining": "explaining",
+    "excited": "explaining",
+    "happy": "explaining",
+    "confident": "explaining",
+    "warm": "explaining",
+    "curious": "curious",
+    "skeptical": "curious",
+    "questioning": "curious",
+    "intrigued": "curious",
+    "surprised": "surprised",
+    "amazed": "surprised",
+    "shocked": "surprised",
+    "astonished": "surprised",
+    "thinking": "thinking",
+    "pondering": "thinking",
+    "reflective": "thinking",
+    "serious": "thinking",
+}
+
 
 def _decode_rgba_file(path: Path) -> np.ndarray:
     img = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
@@ -54,6 +84,16 @@ def _decode_rgba_file(path: Path) -> np.ndarray:
     if img.shape[2] == 3:
         return cv2.cvtColor(img, cv2.COLOR_BGR2RGBA)
     return cv2.cvtColor(img, cv2.COLOR_BGRA2RGBA)
+
+
+def _make_drop_shadow_rgba(rgba: np.ndarray, opacity: float = 0.22) -> np.ndarray:
+    shadow = np.zeros_like(rgba)
+    shadow[:, :, 0] = 28
+    shadow[:, :, 1] = 24
+    shadow[:, :, 2] = 20
+    alpha = cv2.GaussianBlur(rgba[:, :, 3].astype(np.float32), (15, 15), 5.0)
+    shadow[:, :, 3] = np.clip(alpha * opacity, 0, 255).astype(np.uint8)
+    return shadow
 
 
 def _download_drive_ref(
@@ -85,8 +125,8 @@ def _hydrate_chunk_assets(
     scenes: list[dict[str, Any]],
     work_dir: Path,
     storage: StorageBackend,
-) -> tuple[dict[str, np.ndarray], LayeredAnchor3ARig | None]:
-    """Download and decode all drive:// scene images, props, parallax layers, and Host 3A plates."""
+) -> tuple[dict[str, np.ndarray], LayeredAnchor3ARig | None, dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """Download and decode all drive:// scene images, props, parallax layers, and Host 3A sprites."""
     cache_dir = work_dir / "assets_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     rgba_cache: dict[str, np.ndarray] = {}
@@ -103,7 +143,7 @@ def _hydrate_chunk_assets(
             if layer.get("asset_ref"):
                 refs_to_load.add(str(layer["asset_ref"]))
         for ch in sc.get("characters", []):
-            if ch.get("rig_type") == "layered_anchor_3a":
+            if ch.get("rig_type") == "layered_anchor_3a" or ch.get("actor_id") == "host_3a":
                 needs_3a = True
 
     for ref in sorted(refs_to_load):
@@ -113,37 +153,52 @@ def _hydrate_chunk_assets(
         if local_p is not None:
             rgba_cache[ref] = _decode_rgba_file(local_p)
 
+    host_3a_sprites: dict[str, np.ndarray] = {}
+    host_3a_shadows: dict[str, np.ndarray] = {}
     host_3a_rig: LayeredAnchor3ARig | None = None
+
     if needs_3a:
         assets = manifest.get("assets", {})
-        body_ref = assets.get("host_3a_body_plate")
-        head_ref = assets.get("host_3a_head_plate")
-        cfg_ref = assets.get("host_3a_rig_config")
-        if body_ref and head_ref and cfg_ref:
-            body_p = _download_drive_ref(str(body_ref), cache_dir, storage)
-            head_p = _download_drive_ref(str(head_ref), cache_dir, storage)
-            cfg_p = _download_drive_ref(str(cfg_ref), cache_dir, storage)
-            if body_p and head_p and cfg_p:
-                cal_raw = json.loads(cfg_p.read_text(encoding="utf-8"))
-                cal = PlateCalibration(
-                    neck_pivot=(float(cal_raw["neck_pivot"][0]), float(cal_raw["neck_pivot"][1])),
-                    head_pivot=(float(cal_raw["head_pivot"][0]), float(cal_raw["head_pivot"][1])),
-                    face_anchor_box=(
-                        float(cal_raw["face_anchor_box"][0]),
-                        float(cal_raw["face_anchor_box"][1]),
-                        float(cal_raw["face_anchor_box"][2]),
-                        float(cal_raw["face_anchor_box"][3]),
-                    ),
-                )
-                host_3a_rig = LayeredAnchor3ARig(
-                    body_rgba=_decode_rgba_file(body_p),
-                    head_rgba=_decode_rgba_file(head_p),
-                    calibration=cal,
-                )
-        if host_3a_rig is None:
-            host_3a_rig = generate_synthetic_3a_plates(work_dir / "synth_3a")
+        sprites_cfg = assets.get("host_3a_sprites")
+        if isinstance(sprites_cfg, dict) and sprites_cfg:
+            for key, ref in sprites_cfg.items():
+                if not ref:
+                    continue
+                sp_path = _download_drive_ref(str(ref), cache_dir, storage)
+                if sp_path is not None:
+                    sp_rgba = _decode_rgba_file(sp_path)
+                    host_3a_sprites[str(key).lower()] = sp_rgba
+                    host_3a_shadows[str(key).lower()] = _make_drop_shadow_rgba(sp_rgba)
 
-    return rgba_cache, host_3a_rig
+        if not host_3a_sprites:
+            body_ref = assets.get("host_3a_body_plate")
+            head_ref = assets.get("host_3a_head_plate")
+            cfg_ref = assets.get("host_3a_rig_config")
+            if body_ref and head_ref and cfg_ref:
+                body_p = _download_drive_ref(str(body_ref), cache_dir, storage)
+                head_p = _download_drive_ref(str(head_ref), cache_dir, storage)
+                cfg_p = _download_drive_ref(str(cfg_ref), cache_dir, storage)
+                if body_p and head_p and cfg_p:
+                    cal_raw = json.loads(cfg_p.read_text(encoding="utf-8"))
+                    cal = PlateCalibration(
+                        neck_pivot=(float(cal_raw["neck_pivot"][0]), float(cal_raw["neck_pivot"][1])),
+                        head_pivot=(float(cal_raw["head_pivot"][0]), float(cal_raw["head_pivot"][1])),
+                        face_anchor_box=(
+                            float(cal_raw["face_anchor_box"][0]),
+                            float(cal_raw["face_anchor_box"][1]),
+                            float(cal_raw["face_anchor_box"][2]),
+                            float(cal_raw["face_anchor_box"][3]),
+                        ),
+                    )
+                    host_3a_rig = LayeredAnchor3ARig(
+                        body_rgba=_decode_rgba_file(body_p),
+                        head_rgba=_decode_rgba_file(head_p),
+                        calibration=cal,
+                    )
+            if host_3a_rig is None:
+                host_3a_rig = generate_synthetic_3a_plates(work_dir / "synth_3a")
+
+    return rgba_cache, host_3a_rig, host_3a_sprites, host_3a_shadows
 
 
 def _active_expression(char_spec: dict[str, Any], t_cur: float) -> tuple[str, float, str | None]:
@@ -158,6 +213,46 @@ def _active_expression(char_spec: dict[str, Any], t_cur: float) -> tuple[str, fl
             if b.get("pose"):
                 pose = str(b["pose"])
     return emotion, intensity, pose
+
+
+def _map_sprite_key(emotion: str, available: dict[str, np.ndarray]) -> str:
+    mapped = SPRITE_EMOTION_MAP.get(emotion.lower(), "neutral")
+    if mapped in available:
+        return mapped
+    if "neutral" in available:
+        return "neutral"
+    return next(iter(available))
+
+
+def _resolve_sprite_crossfade(
+    char_spec: dict[str, Any],
+    t_cur: float,
+    available: dict[str, np.ndarray],
+    fade_s: float = 0.18,
+) -> tuple[str, str | None, float]:
+    beats = sorted(
+        char_spec.get("expression_beats", []),
+        key=lambda item: float(item.get("start_s", 0.0)),
+    )
+    if not beats:
+        return _map_sprite_key("neutral", available), None, 1.0
+
+    curr_idx = 0
+    for idx, b in enumerate(beats):
+        if float(b.get("start_s", 0.0)) <= t_cur + 1e-6:
+            curr_idx = idx
+
+    curr_beat = beats[curr_idx]
+    curr_key = _map_sprite_key(str(curr_beat.get("emotion", "neutral")), available)
+    curr_start = float(curr_beat.get("start_s", 0.0))
+
+    if curr_idx > 0:
+        prev_key = _map_sprite_key(str(beats[curr_idx - 1].get("emotion", "neutral")), available)
+        elapsed = t_cur - curr_start
+        if prev_key != curr_key and 0.0 <= elapsed < fade_s:
+            return curr_key, prev_key, max(0.0, min(1.0, elapsed / fade_s))
+
+    return curr_key, None, 1.0
 
 
 def _active_viseme(scene: dict[str, Any], t_cur: float) -> str:
@@ -181,7 +276,7 @@ def _eval_prop_transform(
     anchor = prop.get("anchor_xy") or m_cfg.get("anchor_xy") or [0.5, 0.5]
     ax = float(anchor[0]) * w
     ay = float(anchor[1]) * h
-    mspec = dict(prop.get("motion_spec") or m_cfg or {})
+    mspec = dict(prop.get("motion_spec") or {})
     mspec.setdefault("x_px", ax)
     mspec.setdefault("y_px", ay)
     mspec.setdefault("canvas_w", w)
@@ -240,10 +335,12 @@ def _render_scene_frame(
     parallax: ParallaxStack,
     rgba_cache: dict[str, np.ndarray],
     host_3a_rig: LayeredAnchor3ARig | None,
+    host_3a_sprites: dict[str, np.ndarray] | None = None,
+    host_3a_shadows: dict[str, np.ndarray] | None = None,
 ) -> None:
     canvas.clear(PAPER_BASE)
     cam = CameraState()
-    drift = eval_ken_burns_drift(u, dt, {"zoom_start": 1.0, "zoom_end": 1.04}, seed)
+    drift = eval_ken_burns_drift(u, dt, {"zoom_start": 1.0, "zoom_end": 1.045}, seed)
     cam.zoom = drift["zoom"]
     cam.pan_x_px = drift["pan_x_px"]
     cam.pan_y_px = drift["pan_y_px"]
@@ -255,31 +352,34 @@ def _render_scene_frame(
     vdata = dict(scene.get("visual_data") or {})
     t_cur = u * dt
 
+    bg_ref = scene.get("bg_image_ref")
+    has_bg_image = bool(bg_ref and str(bg_ref) in rgba_cache)
+
     def draw_bg(c, _u: float) -> None:
         c.draw_image_rgba(paper_tex, 0.0, 0.0, float(c.width), float(c.height))
 
     def draw_wash(c, _u: float) -> None:
-        bg_ref = scene.get("bg_image_ref")
-        if bg_ref and str(bg_ref) in rgba_cache:
-            c.draw_image_rgba(rgba_cache[str(bg_ref)], 0.0, 0.0, float(c.width), float(c.height), alpha=0.96)
-        elif layout == "split_screen_comparison":
-            c.draw_rect(c.width * 0.5, 0.0, c.width * 0.5, float(c.height), fill=PAPER_WARM_WASH)
-            c.draw_line(c.width * 0.5, 90.0, c.width * 0.5, c.height - 120.0, stroke=INK_DARK, stroke_width=3.5)
-
-        if layout == "parchment_pip_inset":
-            c.draw_rounded_rect(
-                c.width * 0.58,
-                c.height * 0.16,
-                c.width * 0.34,
-                c.height * 0.52,
-                16.0,
-                fill=(246, 240, 228, 228),
-                stroke=INK_DARK,
-                stroke_width=3.0,
-            )
+        if has_bg_image:
+            # Clean-Canvas Rule: full-bleed Nano Banana 3 illustration with zero procedural boxes over it.
+            c.draw_image_rgba(rgba_cache[str(bg_ref)], 0.0, 0.0, float(c.width), float(c.height), alpha=1.0)
+        else:
+            if layout == "split_screen_comparison":
+                c.draw_rect(c.width * 0.5, 0.0, c.width * 0.5, float(c.height), fill=PAPER_WARM_WASH)
+                c.draw_line(c.width * 0.5, 90.0, c.width * 0.5, c.height - 120.0, stroke=INK_DARK, stroke_width=3.5)
+            elif layout == "parchment_pip_inset":
+                c.draw_rounded_rect(
+                    c.width * 0.58,
+                    c.height * 0.16,
+                    c.width * 0.34,
+                    c.height * 0.52,
+                    16.0,
+                    fill=(246, 240, 228, 228),
+                    stroke=INK_DARK,
+                    stroke_width=3.0,
+                )
 
         for layer in [*scene.get("parallax_layers", []), *scene.get("layers", [])]:
-            if str(layer.get("depth_plane") or layer.get("plane") or "midground") in ("distant", "bg"):
+            if str(layer.get("depth_plane", "midground")) in ("distant", "bg"):
                 ref = str(layer.get("asset_ref", ""))
                 if ref in rgba_cache:
                     _draw_rgba_centered(
@@ -288,40 +388,43 @@ def _render_scene_frame(
                         float(layer.get("x_norm", 0.5)) * c.width,
                         float(layer.get("y_norm", 0.5)) * c.height,
                         float(layer.get("scale", 1.0)),
-                        alpha=float(layer.get("alpha", layer.get("opacity", 0.9))),
+                        alpha=float(layer.get("alpha", 0.9)),
                     )
 
     def draw_mid(c, t_u: float) -> None:
-        if layout == "chapter_card_editorial":
-            ch_num = str(vdata.get("chapter_num") or "CHAPTER")
-            ch_title = str(vdata.get("title") or title_text)
-            render_chapter_card(c, t_u, ch_num, ch_title[:36])
-        elif layout in ("counter_callout_focus",):
-            render_editorial_counter(
-                c,
-                t_u,
-                from_val=float(vdata.get("from_val", 0)),
-                to_val=float(vdata.get("to_val", 1852)),
-                label=str(vdata.get("label", title_text)),
-                x=float(vdata.get("x_px", c.width * 0.54)),
-                y=float(vdata.get("y_px", c.height * 0.44)),
-                suffix=str(vdata.get("suffix", "")),
-            )
-        elif layout in ("timeline_scroll", "timeline_scroll_editorial"):
-            raw_ms = vdata.get(
-                "milestones",
-                [("1500s", "Chip Log"), ("1910s", "Pitot Tube"), ("1946", "ICAO Standard"), ("Today", "Knots")],
-            )
-            milestones = [(str(m[0]), str(m[1])) for m in raw_ms]
-            render_scrolling_timeline(c, t_u, milestones, y_center=c.height * 0.62)
-        elif layout in ("map_route_canvas", "map_route_trace"):
-            raw_pts = vdata.get("route_points", [[340, 560], [640, 420], [980, 480], [1340, 340]])
-            pts = [(float(p[0]), float(p[1])) for p in raw_pts]
-            labels = [str(lb) for lb in vdata.get("labels", ["Origin", "Waypoint", "Checkpoint", "Target"])]
-            render_map_route_trace(c, t_u, pts, labels=labels)
+        # Procedural chapter cards, counters, timelines, and map traces ONLY render on clean parchment
+        # (when has_bg_image is False), never clobbering full-bleed Nano Banana illustrations.
+        if not has_bg_image:
+            if layout == "chapter_card_editorial":
+                ch_num = str(vdata.get("chapter_num") or "CHAPTER")
+                ch_title = str(vdata.get("title") or title_text)
+                render_chapter_card(c, t_u, ch_num, ch_title[:40])
+            elif layout == "counter_callout_focus":
+                render_editorial_counter(
+                    c,
+                    t_u,
+                    from_val=float(vdata.get("from_val", 0)),
+                    to_val=float(vdata.get("to_val", 1852)),
+                    label=str(vdata.get("label", title_text)),
+                    x=float(vdata.get("x_px", c.width * 0.54)),
+                    y=float(vdata.get("y_px", c.height * 0.44)),
+                    suffix=str(vdata.get("suffix", "")),
+                )
+            elif layout in ("timeline_scroll", "timeline_scroll_editorial"):
+                raw_ms = vdata.get(
+                    "milestones",
+                    [("1500s", "Chip Log"), ("1910s", "Pitot Tube"), ("1946", "ICAO Standard"), ("Today", "Knots")],
+                )
+                milestones = [(str(m[0]), str(m[1])) for m in raw_ms]
+                render_scrolling_timeline(c, t_u, milestones, y_center=c.height * 0.62)
+            elif layout in ("map_route_canvas", "map_route_trace"):
+                raw_pts = vdata.get("route_points", [[340, 560], [640, 420], [980, 480], [1340, 340]])
+                pts = [(float(p[0]), float(p[1])) for p in raw_pts]
+                labels = [str(lb) for lb in vdata.get("labels", ["Origin", "Waypoint", "Checkpoint", "Target"])]
+                render_map_route_trace(c, t_u, pts, labels=labels)
 
         for layer in [*scene.get("parallax_layers", []), *scene.get("layers", [])]:
-            if str(layer.get("depth_plane") or layer.get("plane") or "midground") == "midground":
+            if str(layer.get("depth_plane", "midground")) == "midground":
                 ref = str(layer.get("asset_ref", ""))
                 if ref in rgba_cache:
                     _draw_rgba_centered(
@@ -330,7 +433,7 @@ def _render_scene_frame(
                         float(layer.get("x_norm", 0.5)) * c.width,
                         float(layer.get("y_norm", 0.5)) * c.height,
                         float(layer.get("scale", 1.0)),
-                        alpha=float(layer.get("alpha", layer.get("opacity", 1.0))),
+                        alpha=float(layer.get("alpha", 1.0)),
                     )
 
         for p_idx, prop in enumerate(scene.get("props", [])):
@@ -353,20 +456,45 @@ def _render_scene_frame(
                 angle_deg=tf.angle_deg,
             )
 
-    def draw_hero(c, t_u: float) -> None:
+    def draw_hero(c, _t_u: float) -> None:
         viseme = _active_viseme(scene, t_cur)
-        for c_idx, ch in enumerate(scene.get("characters", [])):
-            rig_type = str(ch.get("rig_type", "layered_anchor_3a"))
-            acting_mode = str(ch.get("acting_mode", "lip_sync"))
-            anchor = ch.get("anchor_xy", [0.22, 0.62])
-            anchor_xy = (float(anchor[0]), float(anchor[1]))
-            scale = float(ch.get("scale", 0.44))
-            emotion, intensity, pose = _active_expression(ch, t_cur)
-            params = resolve_look(emotion, intensity=intensity)
-            if pose:
-                params = replace(params, pose=pose)
+        sprites_map = host_3a_sprites or {}
+        shadows_map = host_3a_shadows or {}
 
-            if rig_type == "layered_anchor_3a" and host_3a_rig is not None:
+        for c_idx, ch in enumerate(scene.get("characters", [])):
+            rig_type = str(ch.get("rig_type", "stickman"))
+            actor_id = str(ch.get("actor_id", ""))
+            acting_mode = str(ch.get("acting_mode", "lip_sync"))
+            anchor = ch.get("anchor_xy", [0.19, 0.68])
+            anchor_xy = (float(anchor[0]), float(anchor[1]))
+            scale = float(ch.get("scale", 0.64))
+
+            if (rig_type == "layered_anchor_3a" or actor_id == "host_3a") and sprites_map:
+                curr_key, prev_key, blend = _resolve_sprite_crossfade(ch, t_cur, sprites_map, fade_s=0.18)
+                cx = anchor_xy[0] * c.width
+                bob_px = 3.5 * math.sin(2.0 * math.pi * 0.36 * t_cur + c_idx * 0.7)
+                cy = anchor_xy[1] * c.height + bob_px
+
+                curr_img = sprites_map[curr_key]
+                curr_sh = shadows_map.get(curr_key)
+                if prev_key is not None and prev_key in sprites_map and blend < 1.0:
+                    prev_img = sprites_map[prev_key]
+                    prev_sh = shadows_map.get(prev_key)
+                    if prev_sh is not None:
+                        _draw_rgba_centered(c, prev_sh, cx + 8.0, cy + 12.0, scale=scale, alpha=1.0 - blend)
+                    if curr_sh is not None:
+                        _draw_rgba_centered(c, curr_sh, cx + 8.0, cy + 12.0, scale=scale, alpha=blend)
+                    _draw_rgba_centered(c, prev_img, cx, cy, scale=scale, alpha=1.0 - blend)
+                    _draw_rgba_centered(c, curr_img, cx, cy, scale=scale, alpha=blend)
+                else:
+                    if curr_sh is not None:
+                        _draw_rgba_centered(c, curr_sh, cx + 8.0, cy + 12.0, scale=scale, alpha=1.0)
+                    _draw_rgba_centered(c, curr_img, cx, cy, scale=scale, alpha=1.0)
+            elif rig_type == "layered_anchor_3a" and host_3a_rig is not None:
+                emotion, intensity, pose = _active_expression(ch, t_cur)
+                params = resolve_look(emotion, intensity=intensity)
+                if pose:
+                    params = replace(params, pose=pose)
                 host_3a_rig.render(
                     c,
                     anchor_xy=anchor_xy,
@@ -382,6 +510,9 @@ def _render_scene_frame(
             eid = str(eff["effect_id"])
             if eid not in registry.list_ids():
                 continue
+            # Clean-Canvas Rule: forbid shape-drawing plugins over illustrated scenes
+            if has_bg_image and eid not in ALLOWED_ILLUSTRATED_EFFECTS:
+                continue
             es = float(eff.get("start_s", 0.0))
             ed = max(0.05, float(eff.get("duration_s", dt)))
             if es <= t_cur <= es + ed:
@@ -393,7 +524,7 @@ def _render_scene_frame(
 
     def draw_fg(c, _u: float) -> None:
         for layer in [*scene.get("parallax_layers", []), *scene.get("layers", [])]:
-            if str(layer.get("depth_plane") or layer.get("plane") or "") == "foreground":
+            if str(layer.get("depth_plane", "")) == "foreground":
                 ref = str(layer.get("asset_ref", ""))
                 if ref in rgba_cache:
                     _draw_rgba_centered(
@@ -402,19 +533,22 @@ def _render_scene_frame(
                         float(layer.get("x_norm", 0.5)) * c.width,
                         float(layer.get("y_norm", 0.5)) * c.height,
                         float(layer.get("scale", 1.0)),
-                        alpha=float(layer.get("alpha", layer.get("opacity", 0.85))),
+                        alpha=float(layer.get("alpha", 0.85)),
                     )
 
     def draw_typo(c, _u: float) -> None:
         if not callout.get("enabled", False) or layout == "chapter_card_editorial":
             return
-        label = title_text[:44]
+        label = title_text[:48]
         if not label:
             return
-        pill_w = min(760.0, max(240.0, len(label) * 18.0 + 48.0))
-        c.draw_rounded_rect(120.0, 96.0, pill_w, 54.0, 10.0, fill=(246, 240, 228, 220))
-        c.draw_line(132.0, 146.0, 132.0 + pill_w - 24.0, 146.0, stroke=CRIMSON_INK, stroke_width=2.5)
-        c.draw_text(label, 140.0, 132.0, size=28.0, color=INK_DARK, serif=True)
+        # Crisp lower-third editorial stat ribbon (safe zone x >= 120, y <= 940)
+        ribbon_w = min(820.0, max(280.0, len(label) * 16.5 + 52.0))
+        rx = 120.0
+        ry = float(c.height) - 148.0
+        c.draw_rounded_rect(rx, ry, ribbon_w, 50.0, 8.0, fill=(247, 243, 234, 232))
+        c.draw_line(rx + 12.0, ry + 44.0, rx + ribbon_w - 12.0, ry + 44.0, stroke=CRIMSON_INK, stroke_width=2.5)
+        c.draw_text(label, rx + 20.0, ry + 33.0, size=26.0, color=INK_DARK, serif=True)
 
     planes = [
         ParallaxPlane("bg_paper", draw_bg),
@@ -456,7 +590,9 @@ def render_chunk_from_manifest(
     base_seed = int(meta["seed"])
 
     work_dir = Path(work_dir)
-    rgba_cache, host_3a_rig = _hydrate_chunk_assets(manifest, chunk["scenes"], work_dir, storage)
+    rgba_cache, host_3a_rig, host_3a_sprites, host_3a_shadows = _hydrate_chunk_assets(
+        manifest, chunk["scenes"], work_dir, storage
+    )
 
     registry = (EffectRegistry(plugins_dir) if plugins_dir else EffectRegistry()).discover()
     canvas = create_canvas(w, h, backend=backend)  # type: ignore[arg-type]
@@ -483,6 +619,8 @@ def render_chunk_from_manifest(
                     parallax,
                     rgba_cache=rgba_cache,
                     host_3a_rig=host_3a_rig,
+                    host_3a_sprites=host_3a_sprites,
+                    host_3a_shadows=host_3a_shadows,
                 )
                 pipe.write_frame(canvas.to_raw_rgba_bytes())
                 frames_written += 1
