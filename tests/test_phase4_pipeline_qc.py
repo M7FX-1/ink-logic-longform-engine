@@ -117,7 +117,7 @@ def _build_valid_30s_spec(pillar: str = "R3_historical_blunders") -> dict:
             "subtitles_mode": "soft_srt_plus_hook_callouts",
         },
         "voice": {
-            "engine": "kokoro_82m",
+            "engine": "gemini_charon",
             "voice_id": "am_michael",
             "speed": 1.0,
             "pred_dur_pause_clamp_frames": 8,
@@ -292,8 +292,12 @@ def test_30s_smoke_determinism_chunk_resume_and_qc(tmp_path: Path) -> None:
     storage = LocalStorageBackend(tmp_path / "storage")
 
     # Determinism check: plan twice -> identical SHA-256 chunk hashes
-    m1 = run_plan_and_audio(spec_path, tmp_path / "work1", storage=storage, chunk_duration_s=10.0)
-    m2 = run_plan_and_audio(spec_path, tmp_path / "work2", storage=storage, chunk_duration_s=10.0)
+    m1 = run_plan_and_audio(
+        spec_path, tmp_path / "work1", storage=storage, chunk_duration_s=10.0, allow_synthetic_test_audio=True
+    )
+    m2 = run_plan_and_audio(
+        spec_path, tmp_path / "work2", storage=storage, chunk_duration_s=10.0, allow_synthetic_test_audio=True
+    )
     assert len(m1["chunks"]) == 3
     assert [c["chunk_hash"] for c in m1["chunks"]] == [c["chunk_hash"] for c in m2["chunks"]]
 
@@ -383,3 +387,47 @@ def test_negative_qc_gates_detect_dead_air_black_and_blank_hook(tmp_path: Path) 
     assert "ERR_FREEZE_OR_BLACK" in qc.error_codes
     assert "ERR_SAFE_ZONE_CLIP" in qc.error_codes
     assert compute_kiv_routing(qc, policy_passed=True) == "REPAIR_OR_REJECT"
+
+
+def test_tts_hard_fail_and_flat_tone_qc_rejection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = _build_valid_30s_spec()
+    spec_path = tmp_path / "tts_fail.json"
+    spec_path.write_text(json.dumps(spec, indent=2), encoding="utf-8")
+
+    def _fail_kokoro(*_args, **_kwargs):
+        raise RuntimeError("ERR_TTS_FAILED: simulated missing Kokoro weights")
+
+    with pytest.raises(RuntimeError, match="ERR_TTS_FAILED"):
+        run_plan_and_audio(spec_path, tmp_path / "work_fail_charon", allow_synthetic_test_audio=False)
+
+    spec["voice"]["engine"] = "kokoro_82m"
+    spec_path.write_text(json.dumps(spec, indent=2), encoding="utf-8")
+    monkeypatch.setattr("engine.pipeline.plan_and_audio.synthesize_with_kokoro", _fail_kokoro)
+    with pytest.raises(RuntimeError, match="ERR_TTS_FAILED"):
+        run_plan_and_audio(spec_path, tmp_path / "work_fail", allow_synthetic_test_audio=False)
+
+    # Flat 440 Hz sine-tone audio normalized near -14 LUFS must still fail ERR_SYNTHETIC_OR_SILENT_AUDIO
+    vid = tmp_path / "motion.mp4"
+    _make_tiny_clip(vid, (246, 240, 228, 255), frames=90)
+    tone_wav = tmp_path / "flat_tone.wav"
+    t = np.arange(48000 * 3, dtype=np.float32) / 48000.0
+    pcm = (0.28 * np.sin(2.0 * np.pi * 440.0 * t) * 32767.0).astype(np.int16)
+    with wave.open(str(tone_wav), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(48000)
+        wf.writeframes(pcm.tobytes())
+
+    muxed = tmp_path / "flat_tone_muxed.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-i", str(vid), "-i", str(tone_wav),
+            "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-shortest", str(muxed),
+        ],
+        check=True,
+    )
+    qc = run_full_qc_gates(muxed, sample_times_s=(0.5, 1.5, 2.5))
+    assert qc.passed is False
+    assert qc.speech_modulation == "FAIL"
+    assert "ERR_SYNTHETIC_OR_SILENT_AUDIO" in qc.error_codes

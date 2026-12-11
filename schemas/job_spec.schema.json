@@ -57,7 +57,9 @@
         },
         "fps": {
           "type": "integer",
-          "enum": [30]
+          "enum": [
+            30
+          ]
         },
         "audio_loudness_lufs": {
           "type": "number",
@@ -87,7 +89,8 @@
           "enum": [
             "kokoro_82m",
             "gemini_tts_charon",
-            "external_wav"
+            "external_wav",
+            "gemini_charon"
           ]
         },
         "voice_id": {
@@ -105,7 +108,10 @@
           "maximum": 30
         },
         "audio_source_url": {
-          "type": ["string", "null"]
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
@@ -181,7 +187,10 @@
           }
         },
         "banned_opening_effect": {
-          "type": ["string", "null"]
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "min_distinct_layouts": {
           "type": "integer",
@@ -223,7 +232,10 @@
           "minLength": 1
         },
         "n8n_callback_url": {
-          "type": ["string", "null"]
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     }
@@ -338,6 +350,93 @@
         },
         "transition_out": {
           "$ref": "#/$defs/transition_out"
+        },
+        "bg_image_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parallax_layers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": [
+              "layer_id",
+              "asset_ref"
+            ],
+            "properties": {
+              "layer_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "asset_ref": {
+                "type": "string",
+                "minLength": 1
+              },
+              "plane": {
+                "type": "string"
+              },
+              "x_norm": {
+                "type": "number"
+              },
+              "y_norm": {
+                "type": "number"
+              },
+              "scale": {
+                "type": "number"
+              },
+              "opacity": {
+                "type": "number"
+              },
+              "motion": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "visual_data": {
+          "type": "object"
+        },
+        "layers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": [
+              "layer_id",
+              "asset_ref"
+            ],
+            "properties": {
+              "layer_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "asset_ref": {
+                "type": "string",
+                "minLength": 1
+              },
+              "plane": {
+                "type": "string"
+              },
+              "x_norm": {
+                "type": "number"
+              },
+              "y_norm": {
+                "type": "number"
+              },
+              "scale": {
+                "type": "number"
+              },
+              "opacity": {
+                "type": "number"
+              },
+              "motion": {
+                "type": "object"
+              }
+            }
+          }
         }
       }
     },
@@ -461,7 +560,7 @@
     },
     "prop": {
       "type": "object",
-      "additionalProperties": false,
+      "additionalProperties": true,
       "required": [
         "prop_id",
         "asset_ref"
@@ -502,7 +601,10 @@
           "exclusiveMinimum": 0.0
         },
         "intensity": {
-          "type": ["string", "number"]
+          "type": [
+            "string",
+            "number"
+          ]
         },
         "params": {
           "type": "object"
