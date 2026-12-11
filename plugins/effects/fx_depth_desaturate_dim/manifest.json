@@ -1,0 +1,17 @@
+{
+  "id": "fx_depth_desaturate_dim",
+  "version": "1.0.0",
+  "category": "camera",
+  "stage": "camera",
+  "intent_tags": ["emphasis", "explanation"],
+  "duration_range": [0.4, 1.2],
+  "intensity_levels": ["subtle", "medium", "strong"],
+  "render_cost_ms": 1.8,
+  "cost_tier": "trivial",
+  "is_signature": false,
+  "cooldown_scenes": 1,
+  "conflicts": ["fx_rack_focus_depth"],
+  "fallback": null,
+  "params_schema": {"type": "object"},
+  "entrypoint": "DepthDesaturateDimPlugin"
+}

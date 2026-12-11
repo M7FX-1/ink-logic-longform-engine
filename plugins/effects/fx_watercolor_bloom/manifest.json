@@ -1,0 +1,17 @@
+{
+  "id": "fx_watercolor_bloom",
+  "version": "1.0.0",
+  "category": "reveal",
+  "stage": "overlay",
+  "intent_tags": ["reveal", "historical_shift", "atmosphere"],
+  "duration_range": [0.8, 2.5],
+  "intensity_levels": ["subtle", "medium", "strong"],
+  "render_cost_ms": 6.0,
+  "cost_tier": "low",
+  "is_signature": true,
+  "cooldown_scenes": 3,
+  "conflicts": ["fx_sepia_age_wash"],
+  "fallback": "fx_ink_wipe_feathered",
+  "params_schema": {"type": "object"},
+  "entrypoint": "WatercolorBloomPlugin"
+}

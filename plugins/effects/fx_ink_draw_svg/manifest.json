@@ -1,0 +1,17 @@
+{
+  "id": "fx_ink_draw_svg",
+  "version": "1.0.0",
+  "category": "reveal",
+  "stage": "overlay",
+  "intent_tags": ["reveal", "explanation"],
+  "duration_range": [0.8, 4.0],
+  "intensity_levels": ["subtle", "medium", "strong"],
+  "render_cost_ms": 3.5,
+  "cost_tier": "low",
+  "is_signature": false,
+  "cooldown_scenes": 1,
+  "conflicts": ["fx_ink_wipe_feathered"],
+  "fallback": "fx_ink_wipe_feathered",
+  "params_schema": {"type": "object"},
+  "entrypoint": "InkDrawSvgPlugin"
+}

@@ -1,0 +1,17 @@
+{
+  "id": "fx_rack_focus_depth",
+  "version": "1.0.0",
+  "category": "camera",
+  "stage": "camera",
+  "intent_tags": ["emphasis", "reveal", "surprise"],
+  "duration_range": [0.6, 1.5],
+  "intensity_levels": ["subtle", "medium", "strong"],
+  "render_cost_ms": 14.0,
+  "cost_tier": "medium",
+  "is_signature": true,
+  "cooldown_scenes": 3,
+  "conflicts": ["fx_depth_desaturate_dim"],
+  "fallback": "fx_depth_desaturate_dim",
+  "params_schema": {"type": "object"},
+  "entrypoint": "RackFocusDepthPlugin"
+}

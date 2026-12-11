@@ -1,0 +1,17 @@
+{
+  "id": "fx_split_screen_ink",
+  "version": "1.0.0",
+  "category": "camera",
+  "stage": "camera",
+  "intent_tags": ["comparison", "historical_shift"],
+  "duration_range": [0.6, 1.2],
+  "intensity_levels": ["subtle", "medium", "strong"],
+  "render_cost_ms": 2.0,
+  "cost_tier": "low",
+  "is_signature": false,
+  "cooldown_scenes": 2,
+  "conflicts": ["fx_pip_parchment_inset"],
+  "fallback": null,
+  "params_schema": {"type": "object"},
+  "entrypoint": "SplitScreenInkPlugin"
+}

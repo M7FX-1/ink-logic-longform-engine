@@ -1,0 +1,17 @@
+{
+  "id": "fx_ink_wipe_feathered",
+  "version": "1.0.0",
+  "category": "reveal",
+  "stage": "overlay",
+  "intent_tags": ["reveal", "transition"],
+  "duration_range": [0.5, 2.0],
+  "intensity_levels": ["subtle", "medium", "strong"],
+  "render_cost_ms": 1.5,
+  "cost_tier": "trivial",
+  "is_signature": false,
+  "cooldown_scenes": 0,
+  "conflicts": ["fx_ink_draw_svg"],
+  "fallback": null,
+  "params_schema": {"type": "object"},
+  "entrypoint": "InkWipeFeatheredPlugin"
+}

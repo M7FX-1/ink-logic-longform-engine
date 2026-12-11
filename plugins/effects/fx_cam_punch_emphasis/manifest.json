@@ -1,0 +1,17 @@
+{
+  "id": "fx_cam_punch_emphasis",
+  "version": "1.0.0",
+  "category": "camera",
+  "stage": "camera",
+  "intent_tags": ["emphasis", "surprise", "humor"],
+  "duration_range": [0.25, 0.6],
+  "intensity_levels": ["subtle", "medium", "strong"],
+  "render_cost_ms": 0.8,
+  "cost_tier": "trivial",
+  "is_signature": false,
+  "cooldown_scenes": 1,
+  "conflicts": ["category:camera"],
+  "fallback": null,
+  "params_schema": {"type": "object"},
+  "entrypoint": "CamPunchEmphasisPlugin"
+}

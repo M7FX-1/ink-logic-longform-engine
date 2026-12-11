@@ -1,0 +1,17 @@
+{
+  "id": "fx_handheld_rumble",
+  "version": "1.0.0",
+  "category": "camera",
+  "stage": "camera",
+  "intent_tags": ["danger", "surprise", "humor"],
+  "duration_range": [0.3, 1.2],
+  "intensity_levels": ["subtle", "medium", "strong"],
+  "render_cost_ms": 0.7,
+  "cost_tier": "trivial",
+  "is_signature": false,
+  "cooldown_scenes": 2,
+  "conflicts": ["fx_cam_ken_burns_drift"],
+  "fallback": null,
+  "params_schema": {"type": "object"},
+  "entrypoint": "HandheldRumblePlugin"
+}

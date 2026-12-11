@@ -1,0 +1,17 @@
+{
+  "id": "fx_cam_ken_burns_drift",
+  "version": "1.0.0",
+  "category": "camera",
+  "stage": "camera",
+  "intent_tags": ["atmosphere", "time_passing", "explanation"],
+  "duration_range": [3.0, 15.0],
+  "intensity_levels": ["subtle", "medium", "strong"],
+  "render_cost_ms": 0.9,
+  "cost_tier": "trivial",
+  "is_signature": false,
+  "cooldown_scenes": 0,
+  "conflicts": ["category:camera"],
+  "fallback": null,
+  "params_schema": {"type": "object"},
+  "entrypoint": "CamKenBurnsDriftPlugin"
+}
