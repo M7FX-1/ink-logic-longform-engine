@@ -3,4 +3,5 @@ pycairo>=1.29.0
 jsonschema>=4.23.0
 numpy>=1.26.0
 vtracer>=1.0.0
+opencv-python-headless>=4.10.0
 pytest>=8.0.0

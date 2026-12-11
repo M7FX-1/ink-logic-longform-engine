@@ -65,11 +65,13 @@ def measure_ebur128(audio_path: Path) -> tuple[float, float]:
         check=True,
         timeout=180,
     )
+    # Summary block appears at the end of stderr
     lufs_matches = re.findall(r"Integrated loudness:\s*\n\s*I:\s*([-+]?\d+(?:\.\d+)?)\s*LUFS", proc.stderr)
-    tp_matches = re.findall(r"True peak:\s*\n\s*Peak:\s*([-+]?\d+(?:\.\d+)?)\s*dBFS", proc.stderr)
+    tp_matches = re.findall(r"True peak:\s*\n\s*Peak:\s*(-inf|[-+]?\d+(?:\.\d+)?)\s*dBFS", proc.stderr)
     if not lufs_matches or not tp_matches:
         raise RuntimeError(f"Could not parse ebur128 summary from FFmpeg:\n{proc.stderr[-600:]}")
-    return float(lufs_matches[-1]), float(tp_matches[-1])
+    tp_val = -120.0 if tp_matches[-1] == "-inf" else float(tp_matches[-1])
+    return float(lufs_matches[-1]), tp_val
 
 
 def detect_dead_air(
