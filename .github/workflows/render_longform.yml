@@ -31,7 +31,7 @@ jobs:
           cache: "pip"
           cache-dependency-path: "requirements.txt"
 
-      - name: Install system dependencies (ffmpeg, cairo, gl)
+      - name: Install system dependencies (ffmpeg, cairo, gl, egl)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -40,6 +40,7 @@ jobs:
             pkg-config \
             libfontconfig1 \
             libgl1 \
+            libegl1 \
             libglib2.0-0
 
       - name: Install Python dependencies
