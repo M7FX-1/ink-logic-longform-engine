@@ -1,4 +1,4 @@
-"""Stage 3: Stitch Chunks, Mux Audio, Run 5-Gate QC, Deliver & Emit render_report.json."""
+"""Stage 3: Stitch Chunks, Mux Audio, Run 6-Gate QC, Deliver & Emit render_report.json."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from engine.qc.gates import compute_kiv_routing, run_full_qc_gates
-from engine.storage import GoogleDriveStorageBackend, LocalStorageBackend, StorageBackend, build_storage_backend
+from engine.storage import GoogleDriveStorageBackend, StorageBackend, build_storage_backend
 from engine.transitions.compositor import stitch_with_transitions
 from engine.transitions.rules import TransitionRule
 
@@ -167,6 +167,7 @@ def run_stitch_and_deliver(
 
     wall_clock_s = round(time.monotonic() - t0, 2)
     file_size_mb = round(final_mp4.stat().st_size / (1024.0 * 1024.0), 3)
+    speech_metrics = manifest.get("speech_metrics", {})
 
     report = {
         "job_id": job_id,
@@ -188,6 +189,10 @@ def run_stitch_and_deliver(
             "degradation_tier_used": manifest.get("degradation_tier_used", 0),
             "integrated_lufs": qc_report.integrated_lufs,
             "true_peak_dbtp": qc_report.true_peak_dbtp,
+            "words_per_sec": speech_metrics.get("words_per_sec", 0.0),
+            "speech_rms_std_db": qc_report.rms_std_db,
+            "speech_dynamic_range_db": qc_report.dynamic_range_db,
+            "active_speech_ratio": qc_report.active_speech_ratio,
             "distinct_layouts": manifest.get("policy_firewall", {}).get("distinct_layouts", 0),
             "max_static_hold_s": manifest.get("policy_firewall", {}).get("max_static_hold_s", 0.0),
         },
@@ -197,6 +202,7 @@ def run_stitch_and_deliver(
             "dead_air": qc_report.dead_air,
             "freeze_or_black": qc_report.freeze_or_black,
             "safe_zone": qc_report.safe_zone,
+            "speech_modulation": qc_report.speech_modulation,
             "r1_medical_firewall": "PASS"
             if manifest.get("policy_firewall", {}).get("r1_medical_firewall_pass", True)
             else "FAIL",

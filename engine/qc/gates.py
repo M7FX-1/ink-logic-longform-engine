@@ -1,4 +1,4 @@
-"""Automated 5-Gate Runtime QC Suite (Section 12) + KIV Tri-State Routing."""
+"""Automated 6-Gate Runtime QC Suite (Section 12 + Speech Modulation) + KIV Tri-State Routing."""
 
 from __future__ import annotations
 
@@ -12,7 +12,12 @@ from typing import Literal, Sequence
 import cv2
 import numpy as np
 
-from engine.audio.qc import detect_dead_air, measure_ebur128, probe_sample_rate
+from engine.audio.qc import (
+    detect_dead_air,
+    measure_ebur128,
+    measure_speech_modulation,
+    probe_sample_rate,
+)
 
 KIVVerdict = Literal["PROCEED", "KIV", "REPAIR_OR_REJECT"]
 
@@ -25,6 +30,7 @@ class FullQCReport:
     dead_air: str
     freeze_or_black: str
     safe_zone: str
+    speech_modulation: str
     video_duration_s: float
     audio_duration_s: float
     packet_count: int
@@ -32,6 +38,9 @@ class FullQCReport:
     integrated_lufs: float
     true_peak_dbtp: float
     sample_rate_hz: int
+    rms_std_db: float
+    dynamic_range_db: float
+    active_speech_ratio: float
     dead_air_gaps: list[tuple[float, float]]
     black_spans: list[tuple[float, float]]
     freeze_spans: list[tuple[float, float]]
@@ -136,7 +145,6 @@ def sample_safe_zone_frames(
 
         if check_unsafe_ink_in_margins:
             h, w = frame.shape[:2]
-            # Check for dark text-like pixels (< 70 luma) clipped inside bottom/LR safe margins
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             left_dark = int(np.sum(gray[:, :margin_lr_px] < 70))
             right_dark = int(np.sum(gray[:, w - margin_lr_px :] < 70))
@@ -172,8 +180,10 @@ def run_full_qc_gates(
     max_true_peak_dbtp: float = -1.0,
     expected_sample_rate_hz: int = 48000,
     check_unsafe_ink_in_margins: bool = False,
+    min_rms_std_db: float = 2.5,
+    min_dynamic_range_db: float = 8.0,
 ) -> FullQCReport:
-    """Execute all 5 runtime QC gates from Section 12 of LONGFORM_ENGINE_PLAN.md."""
+    """Execute all runtime QC gates (Section 12 + speech modulation check)."""
     error_codes: list[str] = []
     details: list[str] = []
 
@@ -238,6 +248,17 @@ def run_full_qc_gates(
         error_codes.append("ERR_SAFE_ZONE_CLIP")
         details.extend(sz_errors)
 
+    # Gate 6: Speech Modulation Check (ERR_SYNTHETIC_OR_SILENT_AUDIO)
+    mod = measure_speech_modulation(video_path)
+    mod_ok = mod.rms_std_db >= min_rms_std_db and mod.dynamic_range_db >= min_dynamic_range_db
+    if not mod_ok:
+        error_codes.append("ERR_SYNTHETIC_OR_SILENT_AUDIO")
+        details.append(
+            "ERR_SYNTHETIC_OR_SILENT_AUDIO: "
+            f"rms_std_db={mod.rms_std_db:.2f} (<{min_rms_std_db}), "
+            f"dynamic_range_db={mod.dynamic_range_db:.2f} (<{min_dynamic_range_db})"
+        )
+
     return FullQCReport(
         passed=len(error_codes) == 0,
         av_sync="PASS" if av_ok else "FAIL",
@@ -245,6 +266,7 @@ def run_full_qc_gates(
         dead_air="PASS" if dead_ok else "FAIL",
         freeze_or_black="PASS" if fb_ok else "FAIL",
         safe_zone="PASS" if sz_ok else "FAIL",
+        speech_modulation="PASS" if mod_ok else "FAIL",
         video_duration_s=round(v_dur, 4),
         audio_duration_s=round(a_dur, 4),
         packet_count=pkts,
@@ -252,6 +274,9 @@ def run_full_qc_gates(
         integrated_lufs=round(lufs, 2),
         true_peak_dbtp=round(tp, 2),
         sample_rate_hz=sr,
+        rms_std_db=mod.rms_std_db,
+        dynamic_range_db=mod.dynamic_range_db,
+        active_speech_ratio=mod.active_speech_ratio,
         dead_air_gaps=unintended_gaps,
         black_spans=black_spans,
         freeze_spans=freeze_spans,
