@@ -21,7 +21,7 @@ from engine.scene.primitives import (
     eval_ken_burns_drift,
     render_chapter_card,
 )
-from engine.storage import LocalStorageBackend, StorageBackend
+from engine.storage import LocalStorageBackend, StorageBackend, build_storage_backend
 
 
 def _render_scene_frame(
@@ -151,14 +151,23 @@ def render_chunk_from_manifest(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Stage 2: Render single chunk from plan_manifest.json")
-    parser.add_argument("manifest_path", type=Path)
+    parser.add_argument("manifest_path", type=Path, nargs="?", default=None)
+    parser.add_argument("--manifest-remote-key", type=str, default=None)
     parser.add_argument("--chunk-index", type=int, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
-    parser.add_argument("--storage-dir", type=Path, required=True)
+    parser.add_argument("--storage-dir", type=Path, default=None)
+    parser.add_argument("--drive-folder-id", type=str, default=None)
     args = parser.parse_args(argv)
 
-    manifest = json.loads(args.manifest_path.read_text(encoding="utf-8"))
-    storage = LocalStorageBackend(args.storage_dir)
+    storage = build_storage_backend(storage_dir=args.storage_dir, drive_folder_id=args.drive_folder_id)
+    manifest_path = args.manifest_path
+    if args.manifest_remote_key:
+        manifest_path = Path(args.work_dir) / "plan_manifest.json"
+        storage.download(args.manifest_remote_key, manifest_path)
+    if manifest_path is None:
+        raise ValueError("Either manifest_path or --manifest-remote-key must be provided")
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     res = render_chunk_from_manifest(manifest, args.chunk_index, args.work_dir, storage)
     print(json.dumps(res, indent=2))
     return 0

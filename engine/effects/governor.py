@@ -53,6 +53,34 @@ class VarietyHistory:
             encoding="utf-8",
         )
 
+    @classmethod
+    def load_from_storage(
+        cls,
+        storage: Any,
+        work_dir: Path,
+        remote_key: str = "kiv/variety_history.json",
+    ) -> VarietyHistory:
+        if storage is None or not storage.exists(remote_key):
+            return cls()
+        local_path = Path(work_dir) / "variety_history.json"
+        try:
+            storage.download(remote_key, local_path)
+            return cls.load(local_path)
+        except Exception:
+            return cls()
+
+    def save_to_storage(
+        self,
+        storage: Any,
+        work_dir: Path,
+        remote_key: str = "kiv/variety_history.json",
+    ) -> None:
+        if storage is None:
+            return
+        local_path = Path(work_dir) / "variety_history.json"
+        self.save(local_path)
+        storage.upload(local_path, remote_key)
+
 
 def _conflicts_with(manifest_a: dict[str, Any], manifest_b: dict[str, Any]) -> bool:
     id_a, cat_a = manifest_a["id"], manifest_a["category"]

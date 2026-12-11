@@ -24,7 +24,7 @@ from engine.effects.governor import (
 )
 from engine.effects.registry import EffectRegistry
 from engine.policy.firewall import run_policy_firewall
-from engine.storage import LocalStorageBackend, StorageBackend
+from engine.storage import GoogleDriveStorageBackend, LocalStorageBackend, StorageBackend, build_storage_backend
 from engine.transitions.rules import compute_audio_sfx_placements, resolve_transition
 from engine.validate_spec import validate_job_spec_file
 
@@ -125,7 +125,7 @@ def run_plan_and_audio(
     firewall_report = run_policy_firewall(spec, raise_on_fail=True)
 
     registry = (EffectRegistry(plugins_dir) if plugins_dir else EffectRegistry()).discover()
-    history = VarietyHistory()
+    history = VarietyHistory.load_from_storage(storage, work_dir)
 
     all_scenes: list[dict[str, Any]] = []
     for ch in spec.get("chapters", []):
@@ -283,6 +283,9 @@ def run_plan_and_audio(
 
     manifest_path = work_dir / "plan_manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    if storage is not None:
+        history.save_to_storage(storage, work_dir)
+        storage.upload(manifest_path, f"jobs/{spec['job_id']}/plan_manifest.json")
 
     matrix_path = work_dir / "chunks_matrix.json"
     matrix_path.write_text(
@@ -294,15 +297,30 @@ def run_plan_and_audio(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Stage 1: Plan, Policy Gate, Audio Mastering & Chunk Slicing")
-    parser.add_argument("spec_path", type=Path)
+    parser.add_argument("spec_path", type=Path, nargs="?", default=None)
+    parser.add_argument("--job-spec-drive-id", type=str, default=None)
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--storage-dir", type=Path, default=None)
+    parser.add_argument("--drive-folder-id", type=str, default=None)
     parser.add_argument("--chunk-duration-s", type=float, default=60.0)
     args = parser.parse_args(argv)
 
-    storage = LocalStorageBackend(args.storage_dir) if args.storage_dir else None
+    storage = (
+        build_storage_backend(storage_dir=args.storage_dir, drive_folder_id=args.drive_folder_id)
+        if (args.storage_dir or args.drive_folder_id)
+        else None
+    )
+    spec_path = args.spec_path
+    if args.job_spec_drive_id:
+        if not isinstance(storage, GoogleDriveStorageBackend):
+            storage = GoogleDriveStorageBackend(folder_id=args.drive_folder_id or "1oAmzebAFnokyPJGFq5aAkrT_oPkjwMOa")
+        spec_path = Path(args.work_dir) / "job_spec.json"
+        storage.download_by_id(args.job_spec_drive_id, spec_path)
+    if spec_path is None:
+        raise ValueError("Either spec_path or --job-spec-drive-id must be provided")
+
     manifest = run_plan_and_audio(
-        spec_path=args.spec_path,
+        spec_path=spec_path,
         work_dir=args.work_dir,
         storage=storage,
         chunk_duration_s=args.chunk_duration_s,

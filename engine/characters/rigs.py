@@ -393,10 +393,34 @@ class LayeredAnchor3ARig:
         self.calibration = calibration
         self.face_renderer = face_renderer or ParametricFaceRenderer()
 
+    @staticmethod
+    def _load_rgba_plate(plate_dir: Path, candidates: tuple[str, ...]) -> np.ndarray:
+        for name in candidates:
+            p = plate_dir / name
+            if not p.is_file():
+                continue
+            if p.suffix == ".npy":
+                return np.load(p)
+            import cv2
+
+            img = cv2.imread(str(p), cv2.IMREAD_UNCHANGED)
+            if img is None:
+                raise FileNotFoundError(f"Failed to decode plate image: {p}")
+            if img.ndim == 2:
+                return cv2.cvtColor(img, cv2.COLOR_GRAY2RGBA)
+            if img.shape[2] == 3:
+                return cv2.cvtColor(img, cv2.COLOR_BGR2RGBA)
+            return cv2.cvtColor(img, cv2.COLOR_BGRA2RGBA)
+        raise FileNotFoundError(f"No plate file found in {plate_dir} among {candidates}")
+
     @classmethod
     def from_directory(cls, plate_dir: Path) -> LayeredAnchor3ARig:
-        """Load body plate, head plate, and anchor calibration JSON."""
-        cal_path = plate_dir / "calibration.json"
+        """Load body plate, head plate (.png or .npy), and anchor calibration JSON."""
+        plate_dir = Path(plate_dir)
+        cal_path = next(
+            (plate_dir / name for name in ("3a_rig_config.json", "calibration.json") if (plate_dir / name).is_file()),
+            plate_dir / "calibration.json",
+        )
         cal_raw = json.loads(cal_path.read_text(encoding="utf-8"))
         cal = PlateCalibration(
             neck_pivot=(float(cal_raw["neck_pivot"][0]), float(cal_raw["neck_pivot"][1])),
@@ -408,8 +432,8 @@ class LayeredAnchor3ARig:
                 float(cal_raw["face_anchor_box"][3]),
             ),
         )
-        body_rgba = np.load(plate_dir / "body_plate.npy")
-        head_rgba = np.load(plate_dir / "head_plate.npy")
+        body_rgba = cls._load_rgba_plate(plate_dir, ("3A_blank_plate.png", "body_plate.png", "body_plate.npy"))
+        head_rgba = cls._load_rgba_plate(plate_dir, ("3A_head_plate.png", "head_plate.png", "head_plate.npy"))
         return cls(body_rgba=body_rgba, head_rgba=head_rgba, calibration=cal)
 
     def render(

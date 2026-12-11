@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from engine.qc.gates import compute_kiv_routing, run_full_qc_gates
-from engine.storage import LocalStorageBackend, StorageBackend
+from engine.storage import GoogleDriveStorageBackend, LocalStorageBackend, StorageBackend, build_storage_backend
 from engine.transitions.compositor import stitch_with_transitions
 from engine.transitions.rules import TransitionRule
 
@@ -72,6 +72,7 @@ def run_stitch_and_deliver(
     storage: StorageBackend,
     chunks_cache_hit: int = 0,
     wall_clock_start: float | None = None,
+    cleanup_chunks: bool | None = None,
 ) -> dict[str, Any]:
     """Download chunks, stitch transitions, mux AAC, run QC gates, and emit render_report.json."""
     t0 = wall_clock_start if wall_clock_start is not None else time.monotonic()
@@ -127,8 +128,15 @@ def run_stitch_and_deliver(
     for p in chunk_paths:
         p.unlink(missing_ok=True)
 
+    job_id = manifest["job_id"]
     master_m4a = Path(manifest["master_audio_path"])
+    if not master_m4a.is_file():
+        master_m4a = dl_dir / "master.m4a"
+        storage.download(f"jobs/{job_id}/master.m4a", master_m4a)
     srt_path = Path(manifest["srt_path"])
+    if not srt_path.is_file():
+        srt_path = dl_dir / "episode.srt"
+        storage.download(f"jobs/{job_id}/episode.srt", srt_path)
     out_dir = work_dir / "output"
     final_mp4 = out_dir / f"{manifest['job_id']}.mp4"
     _mux_video_and_audio(stitched_video, master_m4a, final_mp4)
@@ -143,9 +151,19 @@ def run_stitch_and_deliver(
     policy_ok = bool(manifest.get("policy_firewall", {}).get("passed", True))
     kiv_verdict = compute_kiv_routing(qc_report, policy_passed=policy_ok)
 
-    job_id = manifest["job_id"]
-    video_uri = storage.upload(final_mp4, f"deliverables/{job_id}/{final_mp4.name}")
-    srt_uri = storage.upload(srt_path, f"deliverables/{job_id}/{srt_path.name}")
+    video_key = f"deliverables/{job_id}/{final_mp4.name}"
+    srt_key = f"deliverables/{job_id}/{srt_path.name}"
+    video_uri = storage.upload(final_mp4, video_key)
+    srt_uri = storage.upload(srt_path, srt_key)
+    video_url = (
+        storage.get_web_view_link(video_key)
+        if hasattr(storage, "get_web_view_link")
+        else None
+    ) or video_uri
+
+    should_cleanup = isinstance(storage, GoogleDriveStorageBackend) if cleanup_chunks is None else cleanup_chunks
+    if should_cleanup and qc_report.passed and policy_ok:
+        storage.cleanup_temp_chunks(job_id)
 
     wall_clock_s = round(time.monotonic() - t0, 2)
     file_size_mb = round(final_mp4.stat().st_size / (1024.0 * 1024.0), 3)
@@ -157,7 +175,7 @@ def run_stitch_and_deliver(
         "error_code": qc_report.error_codes[0] if qc_report.error_codes else None,
         "outputs": {
             "video_drive_id": video_uri,
-            "video_url": video_uri,
+            "video_url": video_url,
             "srt_drive_id": srt_uri,
             "file_size_mb": file_size_mb,
             "duration_s": qc_report.video_duration_s,
@@ -195,13 +213,22 @@ def run_stitch_and_deliver(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Stage 3: Stitch, Mux, QC & Deliver")
-    parser.add_argument("manifest_path", type=Path)
+    parser.add_argument("manifest_path", type=Path, nargs="?", default=None)
+    parser.add_argument("--manifest-remote-key", type=str, default=None)
     parser.add_argument("--work-dir", type=Path, required=True)
-    parser.add_argument("--storage-dir", type=Path, required=True)
+    parser.add_argument("--storage-dir", type=Path, default=None)
+    parser.add_argument("--drive-folder-id", type=str, default=None)
     args = parser.parse_args(argv)
 
-    manifest = json.loads(args.manifest_path.read_text(encoding="utf-8"))
-    storage = LocalStorageBackend(args.storage_dir)
+    storage = build_storage_backend(storage_dir=args.storage_dir, drive_folder_id=args.drive_folder_id)
+    manifest_path = args.manifest_path
+    if args.manifest_remote_key:
+        manifest_path = Path(args.work_dir) / "plan_manifest.json"
+        storage.download(args.manifest_remote_key, manifest_path)
+    if manifest_path is None:
+        raise ValueError("Either manifest_path or --manifest-remote-key must be provided")
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     report = run_stitch_and_deliver(manifest, args.work_dir, storage)
     print(json.dumps(report, indent=2))
     return 0 if report["status"] == "SUCCESS" else 1

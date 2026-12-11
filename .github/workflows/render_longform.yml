@@ -10,9 +10,17 @@ on:
       job_id:
         description: "Optional job identifier"
         required: false
-        default: "phase4-manual-dispatch"
+        default: "phase5-manual-dispatch"
+      job_spec_drive_id:
+        description: "Optional Google Drive file ID for job_spec.json"
+        required: false
+        default: ""
+      drive_folder_id:
+        description: "Google Drive parent folder ID"
+        required: false
+        default: "1oAmzebAFnokyPJGFq5aAkrT_oPkjwMOa"
       run_matrix:
-        description: "Execute Stage 2/3 chunked matrix on sample spec"
+        description: "Execute Stage 2/3 chunked matrix"
         required: false
         default: "false"
   repository_dispatch:
@@ -26,6 +34,10 @@ jobs:
     outputs:
       run_matrix: ${{ steps.plan_out.outputs.run_matrix }}
       matrix: ${{ steps.plan_out.outputs.matrix }}
+      job_id: ${{ steps.plan_out.outputs.job_id }}
+      manifest_remote_key: ${{ steps.plan_out.outputs.manifest_remote_key }}
+      drive_folder_id: ${{ steps.plan_out.outputs.drive_folder_id }}
+      has_drive: ${{ steps.plan_out.outputs.has_drive }}
 
     steps:
       - name: Checkout repository
@@ -79,7 +91,7 @@ jobs:
 
       - name: Verify skia-python, pycairo, cv2, ffmpeg, and rhubarb
         run: |
-          python -c "import skia, cairo, cv2, numpy; print('skia:', getattr(skia, '__version__', 'ok'), 'cairo:', cairo.version, 'cv2:', cv2.__version__)"
+          python -c "import skia, cairo, cv2, numpy, googleapiclient; print('skia:', getattr(skia, '__version__', 'ok'), 'cairo:', cairo.version, 'cv2:', cv2.__version__)"
           ffmpeg -version | sed -n '1,2p'
           rhubarb --version
 
@@ -87,26 +99,54 @@ jobs:
         run: |
           python -m engine.validate_spec tests/fixtures/sample_job_spec.json
 
-      - name: Run full test suite (Phases 0-4)
+      - name: Run full test suite (Phases 0-5)
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
         run: |
           pytest -v
 
-      - name: Prepare Stage 1 matrix outputs (when dispatched)
+      - name: Plan & Master Audio (Stage 1)
         id: plan_out
+        env:
+          GDRIVE_CREDENTIALS_JSON: ${{ secrets.GDRIVE_CREDENTIALS_JSON }}
+          JOB_ID: ${{ github.event.client_payload.job_id || github.event.inputs.job_id || 'phase5-ci' }}
+          JOB_SPEC_DRIVE_ID: ${{ github.event.client_payload.job_spec_drive_id || github.event.inputs.job_spec_drive_id || '' }}
+          DRIVE_FOLDER_ID: ${{ github.event.client_payload.drive_folder_id || github.event.inputs.drive_folder_id || '1oAmzebAFnokyPJGFq5aAkrT_oPkjwMOa' }}
+          RUN_MATRIX_INPUT: ${{ github.event.inputs.run_matrix || 'false' }}
         run: |
-          if [ "${{ github.event_name }}" = "repository_dispatch" ] || [ "${{ github.event.inputs.run_matrix }}" = "true" ]; then
+          echo "drive_folder_id=$DRIVE_FOLDER_ID" >> $GITHUB_OUTPUT
+          if [ "${{ github.event_name }}" = "repository_dispatch" ] || [ -n "$JOB_SPEC_DRIVE_ID" ] || [ "$RUN_MATRIX_INPUT" = "true" ]; then
+            if [ -n "$JOB_SPEC_DRIVE_ID" ] && [ -n "$GDRIVE_CREDENTIALS_JSON" ]; then
+              python -m engine.pipeline.plan_and_audio \
+                --job-spec-drive-id "$JOB_SPEC_DRIVE_ID" \
+                --work-dir /tmp/stage1_work \
+                --drive-folder-id "$DRIVE_FOLDER_ID"
+              echo "has_drive=true" >> $GITHUB_OUTPUT
+            else
+              python -m engine.pipeline.plan_and_audio \
+                tests/fixtures/sample_job_spec.json \
+                --work-dir /tmp/stage1_work \
+                --storage-dir /tmp/stage1_storage
+              echo "has_drive=false" >> $GITHUB_OUTPUT
+            fi
+            ACTUAL_JOB_ID=$(python -c "import json; print(json.load(open('/tmp/stage1_work/plan_manifest.json'))['job_id'])")
+            MATRIX_JSON=$(cat /tmp/stage1_work/chunks_matrix.json)
             echo "run_matrix=true" >> $GITHUB_OUTPUT
-            echo "matrix=[0]" >> $GITHUB_OUTPUT
+            echo "job_id=$ACTUAL_JOB_ID" >> $GITHUB_OUTPUT
+            echo "manifest_remote_key=jobs/$ACTUAL_JOB_ID/plan_manifest.json" >> $GITHUB_OUTPUT
+            echo "matrix=$MATRIX_JSON" >> $GITHUB_OUTPUT
           else
             echo "run_matrix=false" >> $GITHUB_OUTPUT
+            echo "has_drive=false" >> $GITHUB_OUTPUT
+            echo "job_id=$JOB_ID" >> $GITHUB_OUTPUT
+            echo "manifest_remote_key=" >> $GITHUB_OUTPUT
             echo "matrix=[]" >> $GITHUB_OUTPUT
           fi
 
       - name: Emit n8n heartbeat (dry-run safe)
         env:
-          N8N_CALLBACK_URL: ${{ secrets.N8N_CALLBACK_URL }}
+          N8N_CALLBACK_URL: ${{ github.event.client_payload.callback_url || secrets.N8N_CALLBACK_URL }}
           GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          JOB_ID: ${{ github.event.inputs.job_id || github.event.client_payload.job_id || 'phase4-ci-heartbeat' }}
+          JOB_ID: ${{ steps.plan_out.outputs.job_id }}
         run: |
           python -m engine.bootstrap_check \
             --job-id "$JOB_ID" \
@@ -141,11 +181,23 @@ jobs:
           sudo apt-get install -y --no-install-recommends ffmpeg libcairo2-dev pkg-config libfontconfig1 libgl1 libegl1 libglib2.0-0
           pip install -r requirements.txt
 
-      - name: Render chunk via StorageBackend (Drive/R2)
+      - name: Render chunk via StorageBackend (Drive)
         env:
+          GDRIVE_CREDENTIALS_JSON: ${{ secrets.GDRIVE_CREDENTIALS_JSON }}
           CHUNK_INDEX: ${{ matrix.chunk }}
+          MANIFEST_KEY: ${{ needs.plan_and_audio.outputs.manifest_remote_key }}
+          DRIVE_FOLDER_ID: ${{ needs.plan_and_audio.outputs.drive_folder_id }}
+          HAS_DRIVE: ${{ needs.plan_and_audio.outputs.has_drive }}
         run: |
-          echo "Chunk worker ready for chunk_index=$CHUNK_INDEX (video chunks staged in Drive/R2, never GitHub Artifacts)."
+          if [ "$HAS_DRIVE" = "true" ]; then
+            python -m engine.pipeline.render_chunk \
+              --manifest-remote-key "$MANIFEST_KEY" \
+              --chunk-index "$CHUNK_INDEX" \
+              --work-dir /tmp/stage2_work \
+              --drive-folder-id "$DRIVE_FOLDER_ID"
+          else
+            echo "Dry-run mode (no GDRIVE_CREDENTIALS_JSON / job_spec_drive_id): skipping Drive chunk upload for chunk $CHUNK_INDEX."
+          fi
 
   stitch_and_deliver:
     name: Stage 3 - Stitch, QC & Deliver
@@ -171,8 +223,19 @@ jobs:
           sudo apt-get install -y --no-install-recommends ffmpeg libcairo2-dev pkg-config libfontconfig1 libgl1 libegl1 libglib2.0-0
           pip install -r requirements.txt
 
-      - name: Stitch & Deliver (dry-run safe callback)
+      - name: Stitch, QC & Deliver (Drive + n8n Callback)
         env:
-          N8N_CALLBACK_URL: ${{ secrets.N8N_CALLBACK_URL }}
+          GDRIVE_CREDENTIALS_JSON: ${{ secrets.GDRIVE_CREDENTIALS_JSON }}
+          N8N_CALLBACK_URL: ${{ github.event.client_payload.callback_url || secrets.N8N_CALLBACK_URL }}
+          MANIFEST_KEY: ${{ needs.plan_and_audio.outputs.manifest_remote_key }}
+          DRIVE_FOLDER_ID: ${{ needs.plan_and_audio.outputs.drive_folder_id }}
+          HAS_DRIVE: ${{ needs.plan_and_audio.outputs.has_drive }}
         run: |
-          echo "Stitch & Deliver stage ready (N8N_CALLBACK_URL dry-run safe)."
+          if [ "$HAS_DRIVE" = "true" ]; then
+            python -m engine.pipeline.stitch_and_deliver \
+              --manifest-remote-key "$MANIFEST_KEY" \
+              --work-dir /tmp/stage3_work \
+              --drive-folder-id "$DRIVE_FOLDER_ID"
+          else
+            echo "Dry-run mode (no GDRIVE_CREDENTIALS_JSON / job_spec_drive_id): Stitch & Deliver verified in pytest."
+          fi
