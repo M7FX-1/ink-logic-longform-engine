@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Literal, Sequence
@@ -13,9 +14,86 @@ RGBA = tuple[int, int, int, int]
 Point = tuple[float, float]
 BackendName = Literal["auto", "skia", "pycairo"]
 
+_SVG_TOKEN_RE = re.compile(r"[MmLlHhVvCcQqZz]|[-+]?(?:\d*\.\d+|\d+)(?:[eE][-+]?\d+)?")
+
 
 def _rgba_to_float(color: RGBA) -> tuple[float, float, float, float]:
     return (color[0] / 255.0, color[1] / 255.0, color[2] / 255.0, color[3] / 255.0)
+
+
+def parse_svg_path_commands(svg_d: str) -> list[tuple[str, tuple[float, ...]]]:
+    """Parse common SVG path d commands (M/m, L/l, H/h, V/v, C/c, Q/q, Z/z) to absolute ops."""
+    tokens = _SVG_TOKEN_RE.findall(svg_d)
+    ops: list[tuple[str, tuple[float, ...]]] = []
+    idx = 0
+    cx, cy = 0.0, 0.0
+    sx, sy = 0.0, 0.0
+    cmd = ""
+
+    def _is_cmd(tok: str) -> bool:
+        return len(tok) == 1 and tok.isalpha()
+
+    while idx < len(tokens):
+        if _is_cmd(tokens[idx]):
+            cmd = tokens[idx]
+            idx += 1
+            if cmd in ("Z", "z"):
+                ops.append(("Z", ()))
+                cx, cy = sx, sy
+                continue
+        if not cmd:
+            break
+
+        if cmd in ("M", "m"):
+            x, y = float(tokens[idx]), float(tokens[idx + 1])
+            idx += 2
+            if cmd == "m":
+                x, y = cx + x, cy + y
+            ops.append(("M", (x, y)))
+            cx, cy = x, y
+            sx, sy = x, y
+            cmd = "L" if cmd == "M" else "l"
+        elif cmd in ("L", "l"):
+            x, y = float(tokens[idx]), float(tokens[idx + 1])
+            idx += 2
+            if cmd == "l":
+                x, y = cx + x, cy + y
+            ops.append(("L", (x, y)))
+            cx, cy = x, y
+        elif cmd in ("H", "h"):
+            x = float(tokens[idx])
+            idx += 1
+            if cmd == "h":
+                x = cx + x
+            ops.append(("L", (x, cy)))
+            cx = x
+        elif cmd in ("V", "v"):
+            y = float(tokens[idx])
+            idx += 1
+            if cmd == "v":
+                y = cy + y
+            ops.append(("L", (cx, y)))
+            cy = y
+        elif cmd in ("C", "c"):
+            x1, y1, x2, y2, x, y = (float(tokens[idx + k]) for k in range(6))
+            idx += 6
+            if cmd == "c":
+                x1, y1 = cx + x1, cy + y1
+                x2, y2 = cx + x2, cy + y2
+                x, y = cx + x, cy + y
+            ops.append(("C", (x1, y1, x2, y2, x, y)))
+            cx, cy = x, y
+        elif cmd in ("Q", "q"):
+            x1, y1, x, y = (float(tokens[idx + k]) for k in range(4))
+            idx += 4
+            if cmd == "q":
+                x1, y1 = cx + x1, cy + y1
+                x, y = cx + x, cy + y
+            ops.append(("Q", (x1, y1, x, y)))
+            cx, cy = x, y
+        else:
+            idx += 1
+    return ops
 
 
 class Canvas2D(ABC):
@@ -53,6 +131,37 @@ class Canvas2D(ABC):
     @abstractmethod
     def scale(self, sx: float, sy: float) -> None:
         """Scale current transform."""
+
+    @abstractmethod
+    def clip_rect(self, x: float, y: float, w: float, h: float) -> None:
+        """Clip subsequent drawing to rectangle."""
+
+    @abstractmethod
+    def draw_rect(
+        self,
+        x: float,
+        y: float,
+        w: float,
+        h: float,
+        fill: RGBA | None = None,
+        stroke: RGBA | None = None,
+        stroke_width: float = 2.0,
+    ) -> None:
+        """Draw an axis-aligned rectangle."""
+
+    @abstractmethod
+    def draw_rounded_rect(
+        self,
+        x: float,
+        y: float,
+        w: float,
+        h: float,
+        radius: float,
+        fill: RGBA | None = None,
+        stroke: RGBA | None = None,
+        stroke_width: float = 2.0,
+    ) -> None:
+        """Draw a rounded rectangle."""
 
     @abstractmethod
     def draw_circle(
@@ -120,6 +229,18 @@ class Canvas2D(ABC):
         """Draw a polyline or polygon."""
 
     @abstractmethod
+    def draw_svg_path(
+        self,
+        svg_d: str,
+        stroke: RGBA | None = None,
+        stroke_width: float = 2.5,
+        fill: RGBA | None = None,
+        trim_end: float = 1.0,
+        cap: str = "round",
+    ) -> None:
+        """Draw an SVG path string with optional stroke trim_end in [0.0, 1.0]."""
+
+    @abstractmethod
     def draw_image_rgba(
         self,
         rgba_array: np.ndarray,
@@ -127,6 +248,7 @@ class Canvas2D(ABC):
         y: float,
         w: float | None = None,
         h: float | None = None,
+        alpha: float = 1.0,
     ) -> None:
         """Composite an RGBA uint8 (H, W, 4) image onto the canvas."""
 
@@ -138,12 +260,17 @@ class Canvas2D(ABC):
         y: float,
         size: float = 18.0,
         color: RGBA = (30, 30, 30, 255),
+        serif: bool = False,
     ) -> None:
-        """Draw simple label text."""
+        """Draw label or editorial typography text."""
 
     @abstractmethod
     def to_numpy_rgba(self) -> np.ndarray:
         """Return (H, W, 4) uint8 RGBA array."""
+
+    def to_raw_rgba_bytes(self) -> bytes:
+        """Return contiguous RGBA8 raw bytes for FFmpeg rawvideo pipe."""
+        return np.ascontiguousarray(self.to_numpy_rgba(), dtype=np.uint8).tobytes()
 
     @abstractmethod
     def save_png(self, path: Path) -> Path:
@@ -161,9 +288,13 @@ class SkiaCanvas2D(Canvas2D):
         info = skia.ImageInfo.Make(
             width, height, skia.ColorType.kRGBA_8888_ColorType, skia.AlphaType.kUnpremul_AlphaType
         )
+        self._info = info
         self._surface = skia.Surface.MakeRaster(info)
+        self._readback_buf = np.empty((height, width, 4), dtype=np.uint8)
         self._canvas = self._surface.getCanvas()
         self._img_cache: dict[int, object] = {}
+        self._typeface_sans = skia.Typeface("DejaVu Sans")
+        self._typeface_serif = skia.Typeface("DejaVu Serif")
 
     @property
     def backend_name(self) -> str:
@@ -207,6 +338,45 @@ class SkiaCanvas2D(Canvas2D):
 
     def scale(self, sx: float, sy: float) -> None:
         self._canvas.scale(float(sx), float(sy))
+
+    def clip_rect(self, x: float, y: float, w: float, h: float) -> None:
+        rect = self._skia.Rect.MakeXYWH(float(x), float(y), float(w), float(h))
+        self._canvas.clipRect(rect)
+
+    def draw_rect(
+        self,
+        x: float,
+        y: float,
+        w: float,
+        h: float,
+        fill: RGBA | None = None,
+        stroke: RGBA | None = None,
+        stroke_width: float = 2.0,
+    ) -> None:
+        rect = self._skia.Rect.MakeXYWH(float(x), float(y), float(w), float(h))
+        if fill is not None:
+            self._canvas.drawRect(rect, self._make_paint(fill, "fill"))
+        if stroke is not None:
+            self._canvas.drawRect(rect, self._make_paint(stroke, "stroke", stroke_width))
+
+    def draw_rounded_rect(
+        self,
+        x: float,
+        y: float,
+        w: float,
+        h: float,
+        radius: float,
+        fill: RGBA | None = None,
+        stroke: RGBA | None = None,
+        stroke_width: float = 2.0,
+    ) -> None:
+        rect = self._skia.Rect.MakeXYWH(float(x), float(y), float(w), float(h))
+        if fill is not None:
+            self._canvas.drawRoundRect(rect, float(radius), float(radius), self._make_paint(fill, "fill"))
+        if stroke is not None:
+            self._canvas.drawRoundRect(
+                rect, float(radius), float(radius), self._make_paint(stroke, "stroke", stroke_width)
+            )
 
     def draw_circle(
         self,
@@ -296,6 +466,41 @@ class SkiaCanvas2D(Canvas2D):
         if stroke is not None:
             self._canvas.drawPath(path, self._make_paint(stroke, "stroke", stroke_width, cap))
 
+    def draw_svg_path(
+        self,
+        svg_d: str,
+        stroke: RGBA | None = None,
+        stroke_width: float = 2.5,
+        fill: RGBA | None = None,
+        trim_end: float = 1.0,
+        cap: str = "round",
+    ) -> None:
+        ops = parse_svg_path_commands(svg_d)
+        if not ops:
+            return
+        path = self._skia.Path()
+        for cmd, args in ops:
+            if cmd == "M":
+                path.moveTo(args[0], args[1])
+            elif cmd == "L":
+                path.lineTo(args[0], args[1])
+            elif cmd == "C":
+                path.cubicTo(args[0], args[1], args[2], args[3], args[4], args[5])
+            elif cmd == "Q":
+                path.quadTo(args[0], args[1], args[2], args[3])
+            elif cmd == "Z":
+                path.close()
+
+        t_clamped = max(0.0, min(1.0, float(trim_end)))
+        if fill is not None and t_clamped > 0.05:
+            f_alpha = int(fill[3] * min(1.0, t_clamped))
+            self._canvas.drawPath(path, self._make_paint((fill[0], fill[1], fill[2], f_alpha), "fill"))
+        if stroke is not None and t_clamped > 0.0:
+            paint = self._make_paint(stroke, "stroke", stroke_width, cap)
+            if t_clamped < 1.0:
+                paint.setPathEffect(self._skia.TrimPathEffect.Make(0.0, t_clamped))
+            self._canvas.drawPath(path, paint)
+
     def draw_image_rgba(
         self,
         rgba_array: np.ndarray,
@@ -303,6 +508,7 @@ class SkiaCanvas2D(Canvas2D):
         y: float,
         w: float | None = None,
         h: float | None = None,
+        alpha: float = 1.0,
     ) -> None:
         key = id(rgba_array)
         ih, iw = rgba_array.shape[:2]
@@ -314,7 +520,11 @@ class SkiaCanvas2D(Canvas2D):
         dst_w = float(w if w is not None else iw)
         dst_h = float(h if h is not None else ih)
         rect = self._skia.Rect.MakeXYWH(float(x), float(y), dst_w, dst_h)
-        self._canvas.drawImageRect(img, rect)
+        if alpha < 0.999:
+            paint = self._skia.Paint(Alphaf=max(0.0, min(1.0, float(alpha))))
+            self._canvas.drawImageRect(img, rect, paint=paint)
+        else:
+            self._canvas.drawImageRect(img, rect)
 
     def draw_text(
         self,
@@ -323,8 +533,10 @@ class SkiaCanvas2D(Canvas2D):
         y: float,
         size: float = 18.0,
         color: RGBA = (30, 30, 30, 255),
+        serif: bool = False,
     ) -> None:
-        font = self._skia.Font(self._skia.Typeface("DejaVu Sans"), float(size))
+        tf = self._typeface_serif if serif else self._typeface_sans
+        font = self._skia.Font(tf, float(size))
         paint = self._make_paint(color, "fill")
         self._canvas.drawString(text, float(x), float(y), font, paint)
 
@@ -334,6 +546,10 @@ class SkiaCanvas2D(Canvas2D):
             alphaType=self._skia.AlphaType.kUnpremul_AlphaType,
         )
         return np.array(arr, dtype=np.uint8, copy=True)
+
+    def to_raw_rgba_bytes(self) -> memoryview:
+        self._surface.readPixels(self._info, self._readback_buf, self.width * 4, 0, 0)
+        return memoryview(self._readback_buf).cast("B")
 
     def save_png(self, path: Path) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -389,6 +605,62 @@ class CairoCanvas2D(Canvas2D):
 
     def scale(self, sx: float, sy: float) -> None:
         self._ctx.scale(float(sx), float(sy))
+
+    def clip_rect(self, x: float, y: float, w: float, h: float) -> None:
+        self._ctx.rectangle(float(x), float(y), float(w), float(h))
+        self._ctx.clip()
+
+    def draw_rect(
+        self,
+        x: float,
+        y: float,
+        w: float,
+        h: float,
+        fill: RGBA | None = None,
+        stroke: RGBA | None = None,
+        stroke_width: float = 2.0,
+    ) -> None:
+        self._ctx.new_path()
+        self._ctx.rectangle(float(x), float(y), float(w), float(h))
+        if fill is not None:
+            self._set_color(fill)
+            if stroke is not None:
+                self._ctx.fill_preserve()
+            else:
+                self._ctx.fill()
+        if stroke is not None:
+            self._set_color(stroke)
+            self._ctx.set_line_width(float(stroke_width))
+            self._ctx.stroke()
+
+    def draw_rounded_rect(
+        self,
+        x: float,
+        y: float,
+        w: float,
+        h: float,
+        radius: float,
+        fill: RGBA | None = None,
+        stroke: RGBA | None = None,
+        stroke_width: float = 2.0,
+    ) -> None:
+        r = max(0.0, min(radius, min(w, h) * 0.5))
+        self._ctx.new_path()
+        self._ctx.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+        self._ctx.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+        self._ctx.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+        self._ctx.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
+        self._ctx.close_path()
+        if fill is not None:
+            self._set_color(fill)
+            if stroke is not None:
+                self._ctx.fill_preserve()
+            else:
+                self._ctx.fill()
+        if stroke is not None:
+            self._set_color(stroke)
+            self._ctx.set_line_width(float(stroke_width))
+            self._ctx.stroke()
 
     def draw_circle(
         self,
@@ -515,6 +787,53 @@ class CairoCanvas2D(Canvas2D):
             self._set_cap(cap)
             self._ctx.stroke()
 
+    def draw_svg_path(
+        self,
+        svg_d: str,
+        stroke: RGBA | None = None,
+        stroke_width: float = 2.5,
+        fill: RGBA | None = None,
+        trim_end: float = 1.0,
+        cap: str = "round",
+    ) -> None:
+        ops = parse_svg_path_commands(svg_d)
+        if not ops:
+            return
+        t_clamped = max(0.0, min(1.0, float(trim_end)))
+        max_ops = max(1, int(math.ceil(len(ops) * t_clamped))) if t_clamped < 1.0 else len(ops)
+        self._ctx.new_path()
+        for cmd, args in ops[:max_ops]:
+            if cmd == "M":
+                self._ctx.move_to(args[0], args[1])
+            elif cmd == "L":
+                self._ctx.line_to(args[0], args[1])
+            elif cmd == "C":
+                self._ctx.curve_to(args[0], args[1], args[2], args[3], args[4], args[5])
+            elif cmd == "Q":
+                cx, cy = self._ctx.get_current_point()
+                x1, y1, x2, y2 = args
+                self._ctx.curve_to(
+                    cx + (2.0 / 3.0) * (x1 - cx),
+                    cy + (2.0 / 3.0) * (y1 - cy),
+                    x2 + (2.0 / 3.0) * (x1 - x2),
+                    y2 + (2.0 / 3.0) * (y1 - y2),
+                    x2,
+                    y2,
+                )
+            elif cmd == "Z":
+                self._ctx.close_path()
+        if fill is not None and t_clamped > 0.05:
+            self._set_color((fill[0], fill[1], fill[2], int(fill[3] * t_clamped)))
+            if stroke is not None:
+                self._ctx.fill_preserve()
+            else:
+                self._ctx.fill()
+        if stroke is not None and t_clamped > 0.0:
+            self._set_color(stroke)
+            self._ctx.set_line_width(float(stroke_width))
+            self._set_cap(cap)
+            self._ctx.stroke()
+
     def draw_image_rgba(
         self,
         rgba_array: np.ndarray,
@@ -522,17 +841,18 @@ class CairoCanvas2D(Canvas2D):
         y: float,
         w: float | None = None,
         h: float | None = None,
+        alpha: float = 1.0,
     ) -> None:
         arr = np.ascontiguousarray(rgba_array, dtype=np.uint8)
         ih, iw = arr.shape[:2]
-        # Convert unpremultiplied RGBA -> premultiplied BGRA (native little-endian ARGB32)
-        alpha = arr[:, :, 3:4].astype(np.float32) / 255.0
-        rgb_pre = np.round(arr[:, :, :3].astype(np.float32) * alpha).astype(np.uint8)
+        a_mult = max(0.0, min(1.0, float(alpha)))
+        alpha_chan = (arr[:, :, 3:4].astype(np.float32) / 255.0) * a_mult
+        rgb_pre = np.round(arr[:, :, :3].astype(np.float32) * alpha_chan).astype(np.uint8)
         bgra = np.empty((ih, iw, 4), dtype=np.uint8)
         bgra[:, :, 0] = rgb_pre[:, :, 2]
         bgra[:, :, 1] = rgb_pre[:, :, 1]
         bgra[:, :, 2] = rgb_pre[:, :, 0]
-        bgra[:, :, 3] = arr[:, :, 3]
+        bgra[:, :, 3] = np.round(arr[:, :, 3].astype(np.float32) * a_mult).astype(np.uint8)
         img_surf = self._cairo.ImageSurface.create_for_data(
             bgra, self._cairo.FORMAT_ARGB32, iw, ih, iw * 4
         )
@@ -552,9 +872,11 @@ class CairoCanvas2D(Canvas2D):
         y: float,
         size: float = 18.0,
         color: RGBA = (30, 30, 30, 255),
+        serif: bool = False,
     ) -> None:
         self._ctx.save()
-        self._ctx.select_font_face("Sans", self._cairo.FONT_SLANT_NORMAL, self._cairo.FONT_WEIGHT_BOLD)
+        family = "Serif" if serif else "Sans"
+        self._ctx.select_font_face(family, self._cairo.FONT_SLANT_NORMAL, self._cairo.FONT_WEIGHT_BOLD)
         self._ctx.set_font_size(float(size))
         self._set_color(color)
         self._ctx.move_to(float(x), float(y))
@@ -566,7 +888,6 @@ class CairoCanvas2D(Canvas2D):
         buf = np.frombuffer(self._surface.get_data(), dtype=np.uint8).reshape(
             self.height, self.width, 4
         )
-        # Convert premultiplied BGRA -> unpremultiplied RGBA
         rgba = np.empty_like(buf)
         rgba[:, :, 0] = buf[:, :, 2]
         rgba[:, :, 1] = buf[:, :, 1]
