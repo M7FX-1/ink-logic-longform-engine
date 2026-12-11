@@ -52,6 +52,91 @@ def _mux_video_and_audio(video_path: Path, audio_path: Path, output_mp4: Path) -
     return output_mp4
 
 
+def _select_proof_timestamps(manifest: dict[str, Any], video_duration_s: float) -> list[tuple[str, float]]:
+    """Select 6 representative proof frame timestamps across the episode."""
+    all_scenes: list[dict[str, Any]] = []
+    for ch in manifest.get("chunks", []):
+        all_scenes.extend(ch.get("scenes", []))
+
+    def _mid(sc: dict[str, Any]) -> float:
+        return max(0.2, min(max(0.5, video_duration_s - 0.5), float(sc.get("_start_s", 0.0)) + float(sc.get("duration_s", 4.0)) * 0.5))
+
+    hook_t = 2.0
+    chapter_t = None
+    ship_t = None
+    cockpit_t = None
+    plane_t = None
+    ending_t = max(0.5, video_duration_s - 3.5)
+
+    for sc in all_scenes:
+        sid = str(sc.get("scene_id", ""))
+        arch = str(sc.get("layout_archetype", ""))
+        props = [str(p.get("prop_id", "")) for p in sc.get("props", [])]
+        if chapter_t is None and arch == "chapter_card_editorial":
+            chapter_t = _mid(sc)
+        if ship_t is None and ("ship" in sid or "deck" in sid or "galleon" in sid or "wood_plank" in sid):
+            ship_t = _mid(sc)
+        if cockpit_t is None and ("cockpit" in sid or "dial" in sid or "1952" in sid):
+            cockpit_t = _mid(sc)
+        if plane_t is None and "vintage_plane" in props and float(sc.get("_start_s", 0.0)) > 60.0:
+            plane_t = _mid(sc)
+
+    if all_scenes:
+        ending_t = _mid(all_scenes[-1])
+
+    return [
+        ("proof_01_hook_3a.png", hook_t),
+        ("proof_02_chapter_card.png", chapter_t if chapter_t is not None else min(video_duration_s * 0.1, 26.0)),
+        ("proof_03_sailing_ship.png", ship_t if ship_t is not None else min(video_duration_s * 0.15, 34.0)),
+        ("proof_04_cockpit.png", cockpit_t if cockpit_t is not None else min(video_duration_s * 0.05, 8.5)),
+        ("proof_05_open_sky_plane.png", plane_t if plane_t is not None else min(video_duration_s * 0.72, 215.0)),
+        ("proof_06_ending.png", ending_t),
+    ]
+
+
+def _extract_and_upload_proof_frames(
+    final_mp4: Path,
+    manifest: dict[str, Any],
+    video_duration_s: float,
+    out_dir: Path,
+    storage: StorageBackend,
+    job_id: str,
+) -> list[dict[str, Any]]:
+    proofs_dir = out_dir / "proof_frames"
+    proofs_dir.mkdir(parents=True, exist_ok=True)
+    uploaded: list[dict[str, Any]] = []
+    for fname, ts_s in _select_proof_timestamps(manifest, video_duration_s):
+        out_png = proofs_dir / fname
+        try:
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-ss",
+                    f"{ts_s:.2f}",
+                    "-i",
+                    str(final_mp4),
+                    "-frames:v",
+                    "1",
+                    str(out_png),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if out_png.is_file():
+                key = f"deliverables/{job_id}/{fname}"
+                uri = storage.upload(out_png, key)
+                uploaded.append({"filename": fname, "timestamp_s": round(ts_s, 2), "drive_id": uri})
+        except Exception:
+            continue
+    return uploaded
+
+
 def _post_n8n_callback_if_configured(report: dict[str, Any], callback_url: str | None) -> bool:
     url = os.environ.get("N8N_CALLBACK_URL") or callback_url
     if not url:
@@ -155,6 +240,9 @@ def run_stitch_and_deliver(
     srt_key = f"deliverables/{job_id}/{srt_path.name}"
     video_uri = storage.upload(final_mp4, video_key)
     srt_uri = storage.upload(srt_path, srt_key)
+    proof_frames = _extract_and_upload_proof_frames(
+        final_mp4, manifest, qc_report.video_duration_s, out_dir, storage, job_id
+    )
     video_url = (
         storage.get_web_view_link(video_key)
         if hasattr(storage, "get_web_view_link")
@@ -180,6 +268,7 @@ def run_stitch_and_deliver(
             "srt_drive_id": srt_uri,
             "file_size_mb": file_size_mb,
             "duration_s": qc_report.video_duration_s,
+            "proof_frames": proof_frames,
         },
         "metrics": {
             "wall_clock_s": wall_clock_s,
