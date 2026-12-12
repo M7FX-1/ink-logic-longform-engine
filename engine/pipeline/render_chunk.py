@@ -75,6 +75,64 @@ SPRITE_EMOTION_MAP: dict[str, str] = {
 }
 
 
+CAMERA_PRESETS: tuple[str, ...] = (
+    "slow_zoom_in",
+    "slow_zoom_out",
+    "gentle_pan_left",
+    "gentle_pan_right",
+    "emphasis_punch_in",
+)
+
+
+def _ease_in_out_sine(t: float) -> float:
+    clamped = max(0.0, min(1.0, float(t)))
+    return 0.5 * (1.0 - math.cos(math.pi * clamped))
+
+
+def _eval_cinematic_camera(
+    u: float,
+    dt: float,
+    scene: dict[str, Any],
+    seed: int,
+    width: float,
+    height: float,
+) -> tuple[float, float, float]:
+    """Evaluate film-grade eased camera choreography across 5 presets."""
+    layout = str(scene.get("layout_archetype", ""))
+    e = _ease_in_out_sine(u)
+    if layout == "chapter_card_editorial":
+        return 1.0 + 0.025 * e, 0.0, 0.0
+
+    preset = str(scene.get("camera_preset") or "").strip()
+    if preset not in CAMERA_PRESETS:
+        preset = CAMERA_PRESETS[abs(seed) % len(CAMERA_PRESETS)]
+
+    if preset == "slow_zoom_in":
+        return 1.00 + 0.07 * e, 0.0, -6.0 * (e - 0.5)
+    if preset == "slow_zoom_out":
+        return 1.07 - 0.07 * e, 0.0, 6.0 * (e - 0.5)
+    if preset == "gentle_pan_left":
+        return 1.08, (0.035 - 0.070 * e) * width, 0.0
+    if preset == "gentle_pan_right":
+        return 1.08, (-0.035 + 0.070 * e) * width, 0.0
+
+    # emphasis_punch_in: smooth 0.45 s eased punch at punch_at_s, then gentle drift
+    t_cur = max(0.0, min(dt, u * dt))
+    punch_at = float(scene.get("punch_at_s", dt * 0.45))
+    punch_dur = 0.45
+    if t_cur < punch_at:
+        p = _ease_in_out_sine(t_cur / max(0.1, punch_at))
+        zoom = 1.00 + 0.02 * p
+    elif t_cur < punch_at + punch_dur:
+        p = _ease_in_out_sine((t_cur - punch_at) / punch_dur)
+        zoom = 1.02 + 0.12 * p
+    else:
+        rem = max(0.1, dt - (punch_at + punch_dur))
+        p = _ease_in_out_sine((t_cur - (punch_at + punch_dur)) / rem)
+        zoom = 1.14 + 0.015 * p
+    return zoom, 0.0, -4.0 * e
+
+
 def _decode_rgba_file(path: Path) -> np.ndarray:
     img = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
     if img is None:
@@ -340,10 +398,9 @@ def _render_scene_frame(
 ) -> None:
     canvas.clear(PAPER_BASE)
     cam = CameraState()
-    drift = eval_ken_burns_drift(u, dt, {"zoom_start": 1.0, "zoom_end": 1.045}, seed)
-    cam.zoom = drift["zoom"]
-    cam.pan_x_px = drift["pan_x_px"]
-    cam.pan_y_px = drift["pan_y_px"]
+    cam.zoom, cam.pan_x_px, cam.pan_y_px = _eval_cinematic_camera(
+        u, dt, scene, seed, float(canvas.width), float(canvas.height)
+    )
 
     layout = str(scene.get("layout_archetype", "full_bleed_diagram"))
     scene_id = str(scene.get("scene_id", "scene"))
@@ -471,9 +528,23 @@ def _render_scene_frame(
 
             if (rig_type == "layered_anchor_3a" or actor_id == "host_3a") and sprites_map:
                 curr_key, prev_key, blend = _resolve_sprite_crossfade(ch, t_cur, sprites_map, fade_s=0.18)
+                # Smooth 250 ms eased fade + subtle vertical slide-in/out for Host 3A
+                fade_io_s = 0.25
+                alpha_io = 1.0
+                slide_y = 0.0
+                if t_cur < fade_io_s:
+                    p_in = _ease_in_out_sine(t_cur / fade_io_s)
+                    alpha_io = min(alpha_io, p_in)
+                    slide_y += 22.0 * (1.0 - p_in)
+                if (dt - t_cur) < fade_io_s:
+                    p_out = _ease_in_out_sine(max(0.0, dt - t_cur) / fade_io_s)
+                    alpha_io = min(alpha_io, p_out)
+                    slide_y += 22.0 * (1.0 - p_out)
+
                 cx = anchor_xy[0] * c.width
+                # Subtle breathing bob so Host 3A feels alive without distorting his face
                 bob_px = 3.5 * math.sin(2.0 * math.pi * 0.36 * t_cur + c_idx * 0.7)
-                cy = anchor_xy[1] * c.height + bob_px
+                cy = anchor_xy[1] * c.height + bob_px + slide_y
 
                 curr_img = sprites_map[curr_key]
                 curr_sh = shadows_map.get(curr_key)
@@ -481,15 +552,15 @@ def _render_scene_frame(
                     prev_img = sprites_map[prev_key]
                     prev_sh = shadows_map.get(prev_key)
                     if prev_sh is not None:
-                        _draw_rgba_centered(c, prev_sh, cx + 8.0, cy + 12.0, scale=scale, alpha=1.0 - blend)
+                        _draw_rgba_centered(c, prev_sh, cx + 8.0, cy + 12.0, scale=scale, alpha=(1.0 - blend) * alpha_io)
                     if curr_sh is not None:
-                        _draw_rgba_centered(c, curr_sh, cx + 8.0, cy + 12.0, scale=scale, alpha=blend)
-                    _draw_rgba_centered(c, prev_img, cx, cy, scale=scale, alpha=1.0 - blend)
-                    _draw_rgba_centered(c, curr_img, cx, cy, scale=scale, alpha=blend)
+                        _draw_rgba_centered(c, curr_sh, cx + 8.0, cy + 12.0, scale=scale, alpha=blend * alpha_io)
+                    _draw_rgba_centered(c, prev_img, cx, cy, scale=scale, alpha=(1.0 - blend) * alpha_io)
+                    _draw_rgba_centered(c, curr_img, cx, cy, scale=scale, alpha=blend * alpha_io)
                 else:
                     if curr_sh is not None:
-                        _draw_rgba_centered(c, curr_sh, cx + 8.0, cy + 12.0, scale=scale, alpha=1.0)
-                    _draw_rgba_centered(c, curr_img, cx, cy, scale=scale, alpha=1.0)
+                        _draw_rgba_centered(c, curr_sh, cx + 8.0, cy + 12.0, scale=scale, alpha=alpha_io)
+                    _draw_rgba_centered(c, curr_img, cx, cy, scale=scale, alpha=alpha_io)
             elif rig_type == "layered_anchor_3a" and host_3a_rig is not None:
                 emotion, intensity, pose = _active_expression(ch, t_cur)
                 params = resolve_look(emotion, intensity=intensity)
