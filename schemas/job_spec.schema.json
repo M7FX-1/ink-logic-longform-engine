@@ -446,6 +446,20 @@
               }
             }
           }
+        },
+        "camera_preset": {
+          "type": "string",
+          "enum": [
+            "slow_zoom_in",
+            "slow_zoom_out",
+            "gentle_pan_left",
+            "gentle_pan_right",
+            "emphasis_punch_in"
+          ]
+        },
+        "punch_at_s": {
+          "type": "number",
+          "minimum": 0.0
         }
       }
     },
