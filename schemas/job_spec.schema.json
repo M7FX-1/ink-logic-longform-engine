@@ -388,6 +388,11 @@
                 "required": [
                   "asset_ref"
                 ]
+              },
+              {
+                "required": [
+                  "cel_sequence"
+                ]
               }
             ],
             "properties": {
@@ -424,7 +429,10 @@
                   "bob_sea",
                   "float_air",
                   "pendulum_sway",
-                  "spin_dial"
+                  "spin_dial",
+                  "fly_across",
+                  "sail_forward",
+                  "rope_pull"
                 ]
               },
               "plane": {
@@ -458,6 +466,55 @@
               },
               "motion": {
                 "type": "object"
+              },
+              "cel_sequence": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "frames_refs"
+                ],
+                "properties": {
+                  "frames_refs": {
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": 12,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "cel_cadence": {
+                    "type": "string",
+                    "enum": [
+                      "on_1s",
+                      "on_2s",
+                      "on_3s",
+                      "on_4s"
+                    ],
+                    "default": "on_3s"
+                  },
+                  "hold_frames": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  },
+                  "loop_mode": {
+                    "type": "string",
+                    "enum": [
+                      "loop",
+                      "ping_pong",
+                      "once_hold"
+                    ],
+                    "default": "loop"
+                  },
+                  "smear_on_snap": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                }
               }
             }
           }

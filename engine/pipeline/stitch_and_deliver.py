@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import cv2
+import numpy as np
 import os
 import shutil
 import subprocess
@@ -183,6 +185,16 @@ def _select_proof_timestamps(manifest: dict[str, Any], video_duration_s: float) 
         ("proof_08_page_curl_mid.png", page_curl_mid_t if page_curl_mid_t is not None else min(video_duration_s * 0.12, 30.0)),
         ("proof_09_brush_wipe_mid.png", brush_wipe_mid_t if brush_wipe_mid_t is not None else min(video_duration_s * 0.16, 40.0)),
     ]
+    # proof_10_jet_mid.png: mid-scene on s01b_hook_jet (or first fly_across scene)
+    jet_mid_t = None
+    for sc in all_scenes:
+        sid = str(sc.get("scene_id", ""))
+        has_fly = any(str(ly.get("motion_preset", "")) == "fly_across" for ly in (sc.get("parallax_layers") or []))
+        if sid == "s01b_hook_jet" or (jet_mid_t is None and has_fly):
+            jet_mid_t = _mid(sc)
+            if sid == "s01b_hook_jet":
+                break
+    proofs.append(("proof_10_jet_mid.png", jet_mid_t if jet_mid_t is not None else min(video_duration_s * 0.03, 5.0)))
     return proofs
 
 
@@ -228,6 +240,88 @@ def _extract_and_upload_proof_frames(
                 uploaded.append({"filename": fname, "timestamp_s": round(ts_s, 2), "drive_id": uri})
         except Exception:
             continue
+
+    # proof_11_cel_sequence_strip.png: 2x2 contact sheet showing 4 frames of an active cel_sequence scene
+    try:
+        all_scenes_flat: list[dict[str, Any]] = []
+        for ch in manifest.get("chunks", []):
+            all_scenes_flat.extend(ch.get("scenes", []))
+        cel_sc = next(
+            (
+                sc for sc in all_scenes_flat
+                if any(isinstance(ly.get("cel_sequence"), dict) and ly["cel_sequence"].get("frames_refs") for ly in (sc.get("parallax_layers") or []))
+            ),
+            None,
+        )
+        if cel_sc is not None:
+            sc_start = float(cel_sc.get("_start_s", 0.0))
+            sc_dur = max(0.8, float(cel_sc.get("duration_s", 3.0)))
+            sample_ts = [
+                min(max(0.1, video_duration_s - 0.2), sc_start + sc_dur * frac)
+                for frac in (0.12, 0.36, 0.62, 0.86)
+            ]
+            tiles = []
+            for idx_t, ts_val in enumerate(sample_ts):
+                tile_p = proofs_dir / f"_cel_tile_{idx_t}.png"
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                        "-ss", f"{max(0.0, ts_val - 1.0):.3f}",
+                        "-i", str(final_mp4),
+                        "-ss", f"{min(1.0, ts_val):.3f}",
+                        "-frames:v", "1",
+                        str(tile_p),
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                if tile_p.is_file():
+                    img = cv2.imread(str(tile_p))
+                    if img is not None:
+                        img_r = cv2.resize(img, (960, 540), interpolation=cv2.INTER_AREA)
+                        cv2.putText(
+                            img_r,
+                            f"Cel {idx_t + 1} @ {ts_val:.2f}s",
+                            (22, 42),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            1.0,
+                            (25, 25, 25),
+                            4,
+                            cv2.LINE_AA,
+                        )
+                        cv2.putText(
+                            img_r,
+                            f"Cel {idx_t + 1} @ {ts_val:.2f}s",
+                            (22, 42),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            1.0,
+                            (247, 243, 234),
+                            2,
+                            cv2.LINE_AA,
+                        )
+                        tiles.append(img_r)
+            if len(tiles) == 4:
+                top_row = np.hstack([tiles[0], tiles[1]])
+                bot_row = np.hstack([tiles[2], tiles[3]])
+                sheet = np.vstack([top_row, bot_row])
+                sheet[538:542, :] = (230, 239, 244)
+                sheet[:, 958:962] = (230, 239, 244)
+                strip_png = proofs_dir / "proof_11_cel_sequence_strip.png"
+                cv2.imwrite(str(strip_png), sheet)
+                if strip_png.is_file():
+                    key = f"deliverables/{job_id}/proof_11_cel_sequence_strip.png"
+                    uri = storage.upload(strip_png, key)
+                    uploaded.append(
+                        {
+                            "filename": "proof_11_cel_sequence_strip.png",
+                            "timestamp_s": round(sample_ts[0], 2),
+                            "drive_id": uri,
+                        }
+                    )
+    except Exception:
+        pass
     return uploaded
 
 

@@ -28,6 +28,28 @@ def load_schema(schema_path: Path = DEFAULT_SCHEMA_PATH) -> dict[str, Any]:
         return json.load(fh)
 
 
+def _find_forbidden_uri_schemes(obj: Any, path: str = "") -> list[dict[str, str]]:
+    """Recursively reject forbidden URI schemes (e.g., gdrive:// instead of drive://)."""
+    found: list[dict[str, str]] = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            sub = f"{path}.{k}" if path else str(k)
+            found.extend(_find_forbidden_uri_schemes(v, sub))
+    elif isinstance(obj, list):
+        for idx, item in enumerate(obj):
+            sub = f"{path}[{idx}]"
+            found.extend(_find_forbidden_uri_schemes(item, sub))
+    elif isinstance(obj, str):
+        if obj.strip().lower().startswith("gdrive://"):
+            found.append(
+                {
+                    "path": path or "<root>",
+                    "message": f"Forbidden URI scheme 'gdrive://' in '{obj}'; use 'drive://' or 'builtin://'",
+                }
+            )
+    return found
+
+
 def validate_job_spec(
     spec_data: dict[str, Any],
     schema_path: Path = DEFAULT_SCHEMA_PATH,
@@ -40,11 +62,13 @@ def validate_job_spec(
     validator = Draft202012Validator(schema)
     raw_errors = sorted(validator.iter_errors(spec_data), key=lambda err: list(err.absolute_path))
 
-    if raw_errors:
-        formatted = []
-        for err in raw_errors:
-            path = ".".join(str(part) for part in err.absolute_path) or "<root>"
-            formatted.append({"path": path, "message": err.message})
+    formatted: list[dict[str, str]] = []
+    for err in raw_errors:
+        path = ".".join(str(part) for part in err.absolute_path) or "<root>"
+        formatted.append({"path": path, "message": err.message})
+    formatted.extend(_find_forbidden_uri_schemes(spec_data))
+
+    if formatted:
         raise SpecValidationError(formatted)
 
     return []
