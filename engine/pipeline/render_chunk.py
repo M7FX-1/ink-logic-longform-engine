@@ -228,6 +228,90 @@ def _eval_cinematic_camera(
     return zoom, 0.0, -8.0 * (e - 0.5)
 
 
+CEL_CADENCE_HOLDS: dict[str, int] = {
+    "on_1s": 1,
+    "on_2s": 2,
+    "on_3s": 3,
+    "on_4s": 4,
+}
+
+
+def resolve_cel_sequence_frame(
+    cel_seq: dict[str, Any],
+    frame_idx: int,
+    fps: int = 30,
+) -> tuple[int, int | None, bool]:
+    """Resolve (cel_idx, smear_next_idx, is_smear) for an anime limited-animation cel_sequence.
+
+    Supports cel_cadence ('on_1s', 'on_2s', 'on_3s', 'on_4s'), explicit hold_frames (Anticipation -> Snap -> Hold),
+    loop_mode ('loop', 'ping_pong', 'once_hold'), and 1-frame ('On Ones') smear_on_snap bridges.
+    """
+    frames_refs = cel_seq.get("frames_refs") or []
+    n_cels = len(frames_refs)
+    if n_cels <= 1:
+        return 0, None, False
+
+    loop_mode = str(cel_seq.get("loop_mode") or "loop").strip().lower()
+    raw_holds = cel_seq.get("hold_frames")
+    if isinstance(raw_holds, list) and len(raw_holds) > 0:
+        base_holds = [max(1, int(raw_holds[i % len(raw_holds)])) for i in range(n_cels)]
+    else:
+        cadence = str(cel_seq.get("cel_cadence") or "on_3s").strip().lower()
+        h_val = CEL_CADENCE_HOLDS.get(cadence, 3)
+        base_holds = [h_val] * n_cels
+
+    # Build expanded timeline schedule of (cel_idx, hold_len)
+    if loop_mode == "ping_pong" and n_cels > 2:
+        seq_indices = list(range(n_cels)) + list(range(n_cels - 2, 0, -1))
+    else:
+        seq_indices = list(range(n_cels))
+    seq_holds = [base_holds[idx] for idx in seq_indices]
+    cycle_len = max(1, sum(seq_holds))
+
+    f = max(0, int(frame_idx))
+    smear_enabled = bool(cel_seq.get("smear_on_snap", False))
+
+    if loop_mode == "once_hold":
+        if f >= cycle_len:
+            return seq_indices[-1], None, False
+        local_f = f
+    else:
+        local_f = f % cycle_len
+
+    acc = 0
+    for step_i, (c_idx, h_len) in enumerate(zip(seq_indices, seq_holds)):
+        if local_f < acc + h_len:
+            remaining = (acc + h_len) - local_f
+            if smear_enabled and remaining == 1:
+                if loop_mode == "once_hold":
+                    if step_i + 1 < len(seq_indices):
+                        nxt = seq_indices[step_i + 1]
+                        if nxt != c_idx:
+                            return c_idx, nxt, True
+                else:
+                    nxt = seq_indices[(step_i + 1) % len(seq_indices)]
+                    if nxt != c_idx:
+                        return c_idx, nxt, True
+            return c_idx, None, False
+        acc += h_len
+
+    return seq_indices[-1], None, False
+
+
+def build_smear_bridge_rgba(curr_rgba: np.ndarray, next_rgba: np.ndarray) -> np.ndarray:
+    """Create a 1-frame ('On Ones') anime directional motion-smear bridge between two RGBA cels."""
+    if curr_rgba.shape != next_rgba.shape:
+        next_resized = cv2.resize(next_rgba, (curr_rgba.shape[1], curr_rgba.shape[0]), interpolation=cv2.INTER_LINEAR)
+    else:
+        next_resized = next_rgba
+    blended = cv2.addWeighted(curr_rgba, 0.52, next_resized, 0.48, 0.0)
+    # 9-pixel horizontal directional smear kernel
+    k = np.zeros((1, 9), dtype=np.float32)
+    k[0, :] = np.array([0.05, 0.09, 0.13, 0.16, 0.14, 0.16, 0.13, 0.09, 0.05], dtype=np.float32)
+    smeared = cv2.filter2D(blended, -1, k, borderType=cv2.BORDER_REPLICATE)
+    return smeared
+
+
 def compute_parallax_layer_transform(
     cam: CameraState,
     depth_z: float,
@@ -237,6 +321,8 @@ def compute_parallax_layer_transform(
     canvas_h: float,
     is_bg: bool = False,
     seed: int = 0,
+    u: float | None = None,
+    dt: float = 3.6,
 ) -> tuple[float, float, float, float]:
     """Compute (dx_px, dy_px, zoom, angle_deg) for a 2.5D parallax layer at depth_z in [0.0, 1.4].
 
@@ -246,7 +332,7 @@ def compute_parallax_layer_transform(
     zoom_delta = cam.zoom - 1.0
     layer_zoom = 1.0 + zoom_delta * (0.45 + 0.55 * z)
     if is_bg:
-        layer_zoom = max(1.14, layer_zoom)
+        layer_zoom = max(1.16, layer_zoom)
 
     dx = (cam.pan_x_px + cam.rumble_dx) * z
     dy = (cam.pan_y_px + cam.rumble_dy) * z
@@ -260,17 +346,48 @@ def compute_parallax_layer_transform(
     angle_deg = 0.0
     preset = str(motion_preset or "none").strip().lower()
     phase = (abs(int(seed)) % 100) * 0.0628
+    u_prog = max(0.0, min(1.0, float(u) if u is not None else (max(0.0, float(t_s)) / max(0.1, float(dt)))))
+    e_prog = ease_in_out_cubic(u_prog)
 
-    if preset == "bob_sea":
-        dy += 8.0 * math.sin(2.0 * math.pi * 0.42 * t_s + phase)
-        angle_deg += 1.6 * math.sin(2.0 * math.pi * 0.31 * t_s + phase + 0.4)
+    if preset == "fly_across":
+        # Bold traversal [-140px .. +160px] (300px span), altitude arc +-28px, banking roll -2.5 -> +1.5 deg, scale 0.94 -> 1.07
+        dx += -140.0 + 300.0 * e_prog
+        dy += -28.0 * math.sin(math.pi * u_prog)
+        angle_deg += -2.5 + 4.0 * e_prog
+        layer_zoom *= 0.94 + 0.13 * e_prog
+    elif preset == "sail_forward":
+        # Forward sea travel [-70px .. +85px] (155px span), wave heave +-22px, ship pitch/roll +-3.8 deg
+        dx += -70.0 + 155.0 * e_prog
+        dy += 22.0 * math.sin(2.0 * math.pi * 0.45 * t_s + phase)
+        angle_deg += 3.8 * math.sin(2.0 * math.pi * 0.34 * t_s + phase + 0.3)
+    elif preset == "rope_pull":
+        # Rhythmic Anticipation -> Pull -> Hold horizontal haul across [-90px .. +90px]
+        cycle_s = 1.2
+        n_cycles = int(t_s // cycle_s)
+        c_u = (t_s % cycle_s) / cycle_s
+        if c_u < 0.20:
+            # Anticipation dip
+            tug = -0.15 * (c_u / 0.20)
+        elif c_u < 0.55:
+            # Fast snap pull
+            tug = -0.15 + 1.15 * ease_in_out_cubic((c_u - 0.20) / 0.35)
+        else:
+            # Hold
+            tug = 1.0
+        base_haul = -90.0 + 180.0 * e_prog
+        dx += base_haul + 24.0 * (tug - 0.5)
+        dy += 10.0 * math.sin(2.0 * math.pi * 0.42 * t_s + phase)
+    elif preset == "bob_sea":
+        dy += 20.0 * math.sin(2.0 * math.pi * 0.42 * t_s + phase)
+        angle_deg += 3.2 * math.sin(2.0 * math.pi * 0.31 * t_s + phase + 0.4)
     elif preset == "float_air":
-        dy += 10.0 * math.sin(2.0 * math.pi * 0.28 * t_s + phase)
-        dx += 4.5 * math.cos(2.0 * math.pi * 0.19 * t_s + phase)
+        dy += 24.0 * math.sin(2.0 * math.pi * 0.28 * t_s + phase)
+        dx += 32.0 * math.cos(2.0 * math.pi * 0.19 * t_s + phase)
+        angle_deg += 2.2 * math.sin(2.0 * math.pi * 0.24 * t_s + phase + 0.2)
     elif preset == "pendulum_sway":
-        angle_deg += 2.8 * math.sin(2.0 * math.pi * 0.35 * t_s + phase)
+        angle_deg += 5.5 * math.sin(2.0 * math.pi * 0.35 * t_s + phase)
     elif preset == "spin_dial":
-        angle_deg += t_s * 18.0
+        angle_deg += t_s * 22.0
 
     return dx, dy, layer_zoom, angle_deg
 
@@ -281,22 +398,22 @@ def _single_layer_entry_spring_and_tilt(
     scene: dict[str, Any],
     seed: int,
 ) -> tuple[float, float]:
-    """Return (extra_zoom_mult, tilt_deg) for upgraded single-layer scenes (4-frame damped spring settle + subtle tilt)."""
+    """Return (extra_zoom_mult, tilt_deg) for speed-ramped documentary camera (1.06->1.00 cubic ease-out over 0.28s + 1.2 deg tilt)."""
     layout = str(scene.get("layout_archetype", ""))
     if layout == "chapter_card_editorial" or str(scene.get("entry_reveal", "none")) == "ink_draw_reveal":
         return 1.0, 0.0
     t_cur = max(0.0, float(u) * max(0.01, float(dt)))
-    # 4-frame (~0.15s) damped spring settle at shot entry
-    settle_dur = 0.15
+    # Smooth 1.06 -> 1.00 cubic ease-out entry settle over 0.28s (zero bounce)
+    settle_dur = 0.28
+    e = ease_in_out_cubic(max(0.0, min(1.0, float(u))))
     if t_cur < settle_dur:
         s = t_cur / settle_dur
-        extra_zoom = 1.0 + 0.014 * math.exp(-5.0 * s) * math.cos(math.pi * 1.5 * s) * (1.0 - s)
+        extra_zoom = 1.0 + 0.06 * ((1.0 - s) ** 3)
     else:
-        extra_zoom = 1.0
-    # Subtle perspective-tilt easing across shot
-    e = ease_in_out_cubic(max(0.0, min(1.0, float(u))))
+        extra_zoom = 1.0 + 0.027 * e
+    # Crisp 1.2 deg eased perspective tilt across shot
     sign = 1.0 if (abs(int(seed)) % 2 == 0) else -1.0
-    tilt_deg = 0.38 * math.sin(math.pi * e) * sign
+    tilt_deg = 1.2 * math.sin(math.pi * e) * sign
     return extra_zoom, tilt_deg
 
 
@@ -447,13 +564,22 @@ def _hydrate_chunk_assets(
             if prop.get("asset_ref"):
                 refs_to_load.add(str(prop["asset_ref"]))
         for layer in [*sc.get("parallax_layers", []), *sc.get("layers", [])]:
+            role = str(layer.get("role") or layer.get("depth_plane") or "").lower()
+            is_bg_r = role in ("bg", "distant") or float(layer.get("depth_z", 0.5)) <= 0.35
             l_ref = layer.get("image_ref") or layer.get("asset_ref")
             if l_ref:
                 ref_s = str(l_ref)
                 refs_to_load.add(ref_s)
-                role = str(layer.get("role") or layer.get("depth_plane") or "").lower()
-                if role in ("bg", "distant") or float(layer.get("depth_z", 0.5)) <= 0.35:
+                if is_bg_r:
                     bg_refs.add(ref_s)
+            cel_seq = layer.get("cel_sequence")
+            if isinstance(cel_seq, dict):
+                for cf in cel_seq.get("frames_refs", []):
+                    if cf:
+                        cf_s = str(cf)
+                        refs_to_load.add(cf_s)
+                        if is_bg_r:
+                            bg_refs.add(cf_s)
         for ch in sc.get("characters", []):
             if ch.get("rig_type") == "layered_anchor_3a" or ch.get("actor_id") == "host_3a":
                 needs_3a = True
@@ -668,11 +794,36 @@ def _render_scene_frame(
 
     bg_ref = scene.get("bg_image_ref")
     has_bg_image = bool(bg_ref and str(bg_ref) in rgba_cache)
+    def _layer_has_loaded_asset(ly: dict[str, Any]) -> bool:
+        if str(ly.get("image_ref") or ly.get("asset_ref") or "") in rgba_cache:
+            return True
+        cseq = ly.get("cel_sequence")
+        if isinstance(cseq, dict):
+            return any(str(r) in rgba_cache for r in cseq.get("frames_refs", []))
+        return False
+
     raw_parallax_layers = [
         ly for ly in scene.get("parallax_layers", [])
-        if isinstance(ly, dict) and str(ly.get("image_ref") or ly.get("asset_ref") or "") in rgba_cache
+        if isinstance(ly, dict) and _layer_has_loaded_asset(ly)
     ]
-    has_v5_parallax = any(("depth_z" in ly or "image_ref" in ly or "role" in ly) for ly in raw_parallax_layers)
+    has_v5_parallax = any(
+        ("depth_z" in ly or "image_ref" in ly or "role" in ly or "cel_sequence" in ly)
+        for ly in raw_parallax_layers
+    )
+
+    # Freeze parallax layer animation time during ink_draw_reveal (0..reveal_dur_s) to eliminate ghosting/jump
+    t_layer = t_cur
+    u_layer = max(0.0, min(1.0, float(u)))
+    dt_layer = max(0.05, float(dt))
+    if str(scene.get("entry_reveal", "none")) == "ink_draw_reveal":
+        reveal_dur_s = max(0.0, float(scene.get("entry_reveal_duration_s", 0.85)))
+        if t_cur <= reveal_dur_s + 1e-6:
+            t_layer = 0.0
+            u_layer = 0.0
+        else:
+            t_layer = max(0.0, t_cur - reveal_dur_s)
+            dt_layer = max(0.05, float(dt) - reveal_dur_s)
+            u_layer = max(0.0, min(1.0, t_layer / dt_layer))
 
     # CPU Optimization: skip blitting paper_tex when an opaque full-bleed bg covers 100% of canvas
     bg_is_opaque = False
@@ -689,8 +840,21 @@ def _render_scene_frame(
     ).strip().lower()
 
     def _draw_v5_parallax_layer(c, layer: dict[str, Any], l_idx: int) -> None:
-        ref = str(layer.get("image_ref") or layer.get("asset_ref") or "")
-        rgba = rgba_cache.get(ref)
+        rgba = None
+        cel_seq = layer.get("cel_sequence")
+        if isinstance(cel_seq, dict) and cel_seq.get("frames_refs"):
+            f_refs = [str(r) for r in cel_seq["frames_refs"] if str(r) in rgba_cache]
+            if f_refs:
+                cel_frame_idx = int(round(t_layer * 30.0))
+                c_idx, nxt_idx, is_smear = resolve_cel_sequence_frame(
+                    {**cel_seq, "frames_refs": f_refs}, cel_frame_idx, fps=30
+                )
+                rgba = rgba_cache[f_refs[c_idx]]
+                if is_smear and nxt_idx is not None and nxt_idx < len(f_refs):
+                    rgba = build_smear_bridge_rgba(rgba, rgba_cache[f_refs[nxt_idx]])
+        if rgba is None:
+            ref = str(layer.get("image_ref") or layer.get("asset_ref") or "")
+            rgba = rgba_cache.get(ref)
         if rgba is None:
             return
         role = str(layer.get("role") or layer.get("depth_plane") or "").lower()
@@ -699,7 +863,16 @@ def _render_scene_frame(
         is_bg_layer = role in ("bg", "distant") or (l_idx == 0 and depth_z <= 0.35)
         motion_preset = str(layer.get("motion_preset") or "none")
         dx, dy, lz, ang = compute_parallax_layer_transform(
-            cam, depth_z, motion_preset, t_cur, float(c.width), float(c.height), is_bg=is_bg_layer, seed=seed + l_idx * 19
+            cam,
+            depth_z,
+            motion_preset,
+            t_layer,
+            float(c.width),
+            float(c.height),
+            is_bg=is_bg_layer,
+            seed=seed + l_idx * 19,
+            u=u_layer,
+            dt=dt_layer,
         )
         alpha_val = float(layer.get("opacity", layer.get("alpha", 1.0)))
         user_scale = float(layer.get("scale", 1.0))
@@ -879,11 +1052,14 @@ def _render_scene_frame(
                     slide_y += 22.0 * (1.0 - p_out)
 
                 cx = anchor_xy[0] * c.width
-                # Natural breathing scale (+-0.8%), gentle micro-sway, and subtle bob
+                # Natural breathing scale (+-0.8%), gentle micro-sway, subtle bob & periodic blink/nod pulse (~3.2s)
                 breath_scale = 1.0 + 0.008 * math.sin(2.0 * math.pi * 0.28 * t_cur + c_idx * 0.7)
-                sway_deg = 0.85 * math.sin(2.0 * math.pi * 0.22 * t_cur + c_idx * 1.1)
-                eff_scale = scale * breath_scale
-                bob_px = 3.5 * math.sin(2.0 * math.pi * 0.36 * t_cur + c_idx * 0.7)
+                blink_period = 3.2 + (abs(int(seed)) % 5) * 0.1
+                blink_phase = (t_cur + 0.8) % blink_period
+                blink_pulse = math.sin(math.pi * (blink_phase / 0.14)) if blink_phase < 0.14 else 0.0
+                sway_deg = 0.95 * math.sin(2.0 * math.pi * 0.22 * t_cur + c_idx * 1.1) + 0.35 * blink_pulse
+                eff_scale = scale * breath_scale * (1.0 - 0.004 * blink_pulse)
+                bob_px = 3.8 * math.sin(2.0 * math.pi * 0.36 * t_cur + c_idx * 0.7) + 1.8 * blink_pulse
                 cy = anchor_xy[1] * c.height + bob_px + slide_y
 
                 curr_img = sprites_map[curr_key]
@@ -991,7 +1167,9 @@ def _render_scene_frame(
     if has_v5_parallax:
         # Check if first bg parallax layer is fully opaque so we can skip paper_tex blit
         first_ly = raw_parallax_layers[0]
-        first_ref = str(first_ly.get("image_ref") or first_ly.get("asset_ref") or "")
+        first_cseq = first_ly.get("cel_sequence") if isinstance(first_ly.get("cel_sequence"), dict) else {}
+        first_cseq_refs = first_cseq.get("frames_refs") or []
+        first_ref = str(first_ly.get("image_ref") or first_ly.get("asset_ref") or (first_cseq_refs[0] if first_cseq_refs else ""))
         first_arr = rgba_cache.get(first_ref)
         first_opaque = bool(
             first_arr is not None
