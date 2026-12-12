@@ -145,17 +145,45 @@ def _select_proof_timestamps(manifest: dict[str, Any], video_duration_s: float) 
         if plane_t is None and "vintage_plane" in props and float(sc.get("_start_s", 0.0)) > 60.0:
             plane_t = _mid(sc)
 
+    parallax_sandwich_t = None
+    parallax_fallback_t = None
+    page_curl_mid_t = None
+    brush_wipe_mid_t = None
+
+    for idx_sc, sc in enumerate(all_scenes):
+        pl = sc.get("parallax_layers") or []
+        callout = sc.get("burn_in_callout") or {}
+        z_order = str(sc.get("callout_z_order") or callout.get("callout_z_order") or "")
+        if pl and parallax_fallback_t is None:
+            parallax_fallback_t = _mid(sc)
+        if pl and callout.get("enabled") and z_order == "behind_foreground" and parallax_sandwich_t is None:
+            parallax_sandwich_t = _mid(sc)
+        if idx_sc < len(all_scenes) - 1:
+            t_out = sc.get("transition_out") or {}
+            t_type = str(t_out.get("type", ""))
+            dur_ms = int(t_out.get("duration_ms", 0))
+            if dur_ms > 0:
+                cut_t = max(0.2, min(max(0.5, video_duration_s - 0.5), float(sc.get("_end_s", float(sc.get("_start_s", 0.0)) + float(sc.get("duration_s", 4.0))))))
+                if page_curl_mid_t is None and t_type in ("page_curl", "page_turn"):
+                    page_curl_mid_t = cut_t
+                if brush_wipe_mid_t is None and t_type in ("watercolor_brush_wipe", "ink_wipe"):
+                    brush_wipe_mid_t = cut_t
+
     if all_scenes:
         ending_t = _mid(all_scenes[-1])
 
-    return [
+    proofs = [
         ("proof_01_hook_3a.png", hook_t),
         ("proof_02_chapter_card.png", chapter_t if chapter_t is not None else min(video_duration_s * 0.1, 26.0)),
         ("proof_03_sailing_ship.png", ship_t if ship_t is not None else min(video_duration_s * 0.15, 34.0)),
         ("proof_04_cockpit.png", cockpit_t if cockpit_t is not None else min(video_duration_s * 0.05, 8.5)),
         ("proof_05_open_sky_plane.png", plane_t if plane_t is not None else min(video_duration_s * 0.72, 215.0)),
         ("proof_06_ending.png", ending_t),
+        ("proof_07_parallax_sandwich.png", parallax_sandwich_t if parallax_sandwich_t is not None else (parallax_fallback_t if parallax_fallback_t is not None else min(video_duration_s * 0.02, 2.0))),
+        ("proof_08_page_curl_mid.png", page_curl_mid_t if page_curl_mid_t is not None else min(video_duration_s * 0.12, 30.0)),
+        ("proof_09_brush_wipe_mid.png", brush_wipe_mid_t if brush_wipe_mid_t is not None else min(video_duration_s * 0.16, 40.0)),
     ]
+    return proofs
 
 
 def _extract_and_upload_proof_frames(
@@ -180,9 +208,11 @@ def _extract_and_upload_proof_frames(
                     "-loglevel",
                     "error",
                     "-ss",
-                    f"{ts_s:.2f}",
+                    f"{max(0.0, ts_s - 1.5):.3f}",
                     "-i",
                     str(final_mp4),
+                    "-ss",
+                    f"{min(1.5, ts_s):.3f}",
                     "-frames:v",
                     "1",
                     str(out_png),

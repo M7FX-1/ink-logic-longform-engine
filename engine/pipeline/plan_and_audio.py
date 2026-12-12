@@ -17,6 +17,7 @@ import numpy as np
 from engine.audio.align_fallback import align_external_wav
 from engine.audio.captions import emit_srt
 from engine.audio.mixer import master_audio_mix
+from engine.audio.sfx_synth import build_transition_sfx_events
 from engine.audio.qc import measure_speech_modulation
 from engine.audio.tts_kokoro import synthesize_with_kokoro
 from engine.audio.visemes import VisemeCue, WordTiming
@@ -32,7 +33,7 @@ from engine.storage import GoogleDriveStorageBackend, StorageBackend, build_stor
 from engine.transitions.rules import compute_audio_sfx_placements, resolve_transition
 from engine.validate_spec import validate_job_spec_file
 
-ENGINE_VERSION = "4.0.0"
+ENGINE_VERSION = "5.0.0"
 
 
 def compute_chunk_hash(
@@ -517,12 +518,18 @@ def run_plan_and_audio(
             duration_s=total_duration_s,
             output_wav=audio_dir / "narration_synth.wav",
         )
+    sfx_events = build_transition_sfx_events(
+        governed_scenes=governed_scenes,
+        sfx_dir=audio_dir / "sfx",
+        seed=int(spec.get("episode_meta", {}).get("seed", 2026)),
+    )
     master_m4a = audio_dir / "master.m4a"
     mastering = master_audio_mix(
         voice_wav=narration_wav,
         output_m4a=master_m4a,
         word_timings=word_timings,
         duration_s=total_duration_s,
+        sfx_events=sfx_events,
     )
     speech_mod = measure_speech_modulation(master_m4a)
     if not allow_synthetic_test_audio and (
