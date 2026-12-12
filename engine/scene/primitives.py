@@ -342,19 +342,23 @@ def render_chapter_card(
     chapter_num: str,
     title: str,
 ) -> None:
-    """Centered editorial chapter card on warm parchment (#F4EFE6) with 64-76px serif title & ink rule."""
+    """Centered animated editorial chapter/end card over warm parchment grain (no static flat fill)."""
     t = _clamp01(u)
-    fade_in = min(1.0, t / 0.15) if t < 0.15 else 1.0
+    fade_in = min(1.0, t / 0.25) if t < 0.25 else 1.0
     fade_out = min(1.0, (1.0 - t) / 0.15) if t > 0.85 else 1.0
-    alpha_f = max(0.15, min(fade_in, fade_out))
-    ease = 1.0 - (1.0 - min(1.0, t * 2.2)) ** 3
+    alpha_f = max(0.18, min(fade_in, fade_out))
+    # Progressive ink-rule draw-in continuing smoothly across 0..0.90 so every frame evolves
+    rule_prog = min(1.0, t / 0.90)
+    ease = 1.0 - (1.0 - rule_prog) ** 3
+    subtle_drift_y = -10.0 * (t - 0.5)
 
     w = float(canvas.width)
     h = float(canvas.height)
     center_x = w * 0.5
-    center_y = h * 0.50
+    center_y = h * 0.50 + subtle_drift_y
 
-    canvas.draw_rect(0.0, 0.0, w, h, fill=(244, 239, 230, 255))
+    # Soft translucent parchment wash (alpha=24) so underlying bg_paper grain remains visible & zooms smoothly
+    canvas.draw_rect(0.0, 0.0, w, h, fill=(244, 239, 230, 24))
 
     badge_text = chapter_num.upper().strip()
     badge_size = 26.0
@@ -371,8 +375,12 @@ def render_chapter_card(
     ink_color = (INK_DARK[0], INK_DARK[1], INK_DARK[2], int(round(255 * alpha_f)))
     canvas.draw_text(title_str, center_x - title_w * 0.5, center_y + 18.0, size=title_size, color=ink_color, serif=True)
 
-    rule_half = min(340.0, max(180.0, title_w * 0.52 + 36.0)) * ease
+    # Progressive lower ink rule + matching crimson accent dot that draws continuously across the card
+    max_rule_half = min(340.0, max(180.0, title_w * 0.52 + 36.0))
+    rule_half = max(12.0, max_rule_half * (0.12 + 0.88 * ease))
     canvas.draw_line(center_x - rule_half, center_y + 54.0, center_x + rule_half, center_y + 54.0, stroke=ink_color, stroke_width=3.0)
+    top_rule_half = max(8.0, min(140.0, badge_w * 0.65 + 24.0) * (0.20 + 0.80 * t))
+    canvas.draw_line(center_x - top_rule_half, center_y - 98.0, center_x + top_rule_half, center_y - 98.0, stroke=badge_color, stroke_width=2.0)
 
 
 # ---------------------------------------------------------------------------

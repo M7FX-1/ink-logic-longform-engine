@@ -216,6 +216,14 @@ def watercolor_brush_wipe(
     return np.clip(out, 0, 255).astype(np.uint8)
 
 
+WHIP_PAN_DIRECTIONS: tuple[str, ...] = ("left", "right", "up", "down")
+
+
+def select_whip_pan_direction(scene_seed: int) -> str:
+    """Deterministically alternate whip-pan directions across consecutive scenes."""
+    return WHIP_PAN_DIRECTIONS[abs(int(scene_seed)) % len(WHIP_PAN_DIRECTIONS)]
+
+
 def whip_pan(
     frame_a: np.ndarray,
     frame_b: np.ndarray,
@@ -293,41 +301,43 @@ def zoom_through(frame_a: np.ndarray, frame_b: np.ndarray, u: float) -> np.ndarr
 
 
 def page_curl(frame_a: np.ndarray, frame_b: np.ndarray, u: float) -> np.ndarray:
-    """Cylindrical page-peel warp revealing frame_b underneath with crease shadow & warm-paper fold highlight."""
+    """Slanted cylindrical page-peel revealing frame_b with diagonal curved fold, cast shadow & highlight."""
     h, w = frame_a.shape[:2]
     ease = ease_in_out_cubic(u)
-    fold_x = max(0, min(w, int(round(w * (1.0 - ease)))))
+    if ease <= 1e-5:
+        return frame_a.copy()
+    if ease >= 1.0 - 1e-5:
+        return frame_b.copy()
 
-    comp = frame_b.copy()
-    if fold_x > 0:
-        comp[:, :fold_x] = frame_a[:, :fold_x]
+    # Slanted diagonal + subtle cylindrical bow along the vertical axis
+    sin_e = math.sin(math.pi * ease)
+    ny = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]  # (h, 1)
+    slant = (0.22 * w) * sin_e
+    bow = (0.045 * w) * np.sin(math.pi * ny) * sin_e
+    fold_x_col = w * (1.0 - ease) + slant * (0.5 - ny) - bow  # (h, 1)
 
-    # Moving dark crease shadow on underlying page (frame_b) to the right of fold_x
-    shadow_w = min(54, w - fold_x)
-    if shadow_w > 0 and fold_x < w:
-        sx = np.linspace(0.0, 1.0, shadow_w, dtype=np.float32)[None, :, None]
-        shadow_factor = 0.64 + 0.36 * (1.0 - (1.0 - sx) ** 2)
-        comp[:, fold_x : fold_x + shadow_w] = np.clip(
-            comp[:, fold_x : fold_x + shadow_w].astype(np.float32) * shadow_factor,
-            0,
-            255,
-        ).astype(np.uint8)
+    xx = np.arange(w, dtype=np.float32)[None, :]  # (1, w)
+    dist = xx - fold_x_col  # < 0 on frame_a side, > 0 on revealed frame_b side
 
-    # Cylindrical warm-paper highlight band along the turning fold on frame_a (left of fold_x)
-    curl_w = min(76, fold_x)
-    if curl_w > 4:
-        cx = np.linspace(0.0, 1.0, curl_w, dtype=np.float32)[None, :, None]
-        # Peak highlight near the fold edge, fading inward
-        highlight = np.sin(cx * math.pi * 0.85) * 0.38
-        paper_tint = PARCHMENT_BGR.astype(np.float32)[None, None, :]
-        roi = comp[:, fold_x - curl_w : fold_x].astype(np.float32)
-        comp[:, fold_x - curl_w : fold_x] = np.clip(
-            roi * (1.0 - highlight) + paper_tint * highlight,
-            0,
-            255,
-        ).astype(np.uint8)
+    # Anti-aliased 2px fold seam mask
+    mask_b = np.clip((dist + 1.0) * 0.5, 0.0, 1.0)[..., None]
 
-    return comp
+    # Realistic exponential cast shadow on underlying frame_b (dist > 0)
+    shadow_len = max(24.0, 0.048 * w)
+    shadow_decay = np.where(dist > 0.0, np.exp(-np.maximum(dist, 0.0) / (shadow_len * 0.45)), 0.0)
+    shadow_factor = (1.0 - 0.44 * shadow_decay * sin_e)[..., None]
+    fb_lit = frame_b.astype(np.float32) * shadow_factor
+
+    # Warm parchment cylindrical highlight band along the turning fold on frame_a (-curl_w <= dist <= 0)
+    curl_w = max(32.0, 0.055 * w)
+    in_curl = (dist <= 0.0) & (dist >= -curl_w)
+    t_curl = np.clip((-dist) / curl_w, 0.0, 1.0)
+    highlight = np.where(in_curl, np.sin(t_curl * math.pi) * 0.42 * sin_e, 0.0)[..., None]
+    paper_tint = PARCHMENT_BGR.astype(np.float32)[None, None, :]
+    fa_lit = frame_a.astype(np.float32) * (1.0 - highlight) + paper_tint * highlight
+
+    comp = fa_lit * (1.0 - mask_b) + fb_lit * mask_b
+    return np.clip(comp, 0, 255).astype(np.uint8)
 
 
 def parchment_dip(

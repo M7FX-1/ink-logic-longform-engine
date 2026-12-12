@@ -17,6 +17,7 @@ from engine.storage import GoogleDriveStorageBackend, StorageBackend, build_stor
 from engine.transitions.compositor import stitch_with_transitions
 from engine.transitions.rules import TransitionRule
 
+
 _PROFILE_STAGE_KEYS: tuple[str, ...] = (
     "asset_hydrate_s",
     "skia_draw_s",
@@ -311,6 +312,7 @@ def run_stitch_and_deliver(
         final_mp4,
         manifest=manifest,
         video_duration_s=qc_report.video_duration_s,
+        srt_path=srt_path,
     )
     enforce_post_gate = bool(float(manifest.get("total_duration_s", 0.0)) >= 60.0)
     policy_ok = bool(manifest.get("policy_firewall", {}).get("passed", True))

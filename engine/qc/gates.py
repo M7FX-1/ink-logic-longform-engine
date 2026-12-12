@@ -311,12 +311,49 @@ class PostRenderQualityGateReport:
     violations: list[str]
 
 
+DEFAULT_FORBIDDEN_SRT_PHRASES: tuple[str, ...] = (
+    "pedo tube",
+    "not by not",
+    "name not stuck",
+    "made flight",
+)
+
+
+def check_srt_quality(
+    srt_path: Path,
+    required_terms: Sequence[str] = (),
+    forbidden_phrases: Sequence[str] = DEFAULT_FORBIDDEN_SRT_PHRASES,
+) -> list[str]:
+    """Verify SRT contains required spec terms and zero raw Whisper mishearings."""
+    if not srt_path.is_file():
+        return [f"srt_missing: {srt_path}"]
+    raw = srt_path.read_text(encoding="utf-8", errors="replace")
+    # Strip SRT sequence numbers and timestamp lines, then normalize whitespace so multi-line phrases match
+    lines = [
+        ln.strip()
+        for ln in raw.splitlines()
+        if ln.strip() and not ln.strip().isdigit() and "-->" not in ln
+    ]
+    normalized = re.sub(r"\s+", " ", " ".join(lines)).lower()
+    violations: list[str] = []
+    for phrase in forbidden_phrases:
+        p_norm = re.sub(r"\s+", " ", phrase.strip()).lower()
+        if p_norm and p_norm in normalized:
+            violations.append(f"srt_forbidden_mishearing: found '{phrase}' in {srt_path.name}")
+    for term in required_terms:
+        t_norm = re.sub(r"\s+", " ", term.strip()).lower()
+        if t_norm and t_norm not in normalized:
+            violations.append(f"srt_missing_required_term: '{term}' not found in {srt_path.name}")
+    return violations
+
+
 def evaluate_post_render_quality(
     video_path: Path,
     manifest: dict[str, object],
     video_duration_s: float,
     max_hold_ceiling_s: float = 7.5,
     max_avg_bitrate_mbps: float = 5.5,
+    srt_path: Path | None = None,
 ) -> PostRenderQualityGateReport:
     """Post-Render Quality Gate checking static hold <= 7.5s, bitrate <= 5.5 Mbps, transition mix, and 0 callout/3A overlaps."""
     from engine.pipeline.render_chunk import compute_callout_layout, resolve_host_3a_placement
@@ -380,6 +417,17 @@ def evaluate_post_render_quality(
         violations.append(f"avg_bitrate_mbps={avg_bitrate_mbps:.3f} > {max_avg_bitrate_mbps:.2f} Mbps")
     if overlap_count > 0:
         violations.append(f"callout_3a_overlap_count={overlap_count} > 0")
+
+    if srt_path is not None and Path(srt_path).is_file():
+        spec_narration = " ".join(
+            str((sc.get("narration") or {}).get("text") or "")  # type: ignore[union-attr]
+            for sc in scenes
+        ).lower()
+        req_terms: list[str] = []
+        for candidate in ("pitot tube", "knot by knot"):
+            if candidate in spec_narration:
+                req_terms.append(candidate)
+        violations.extend(check_srt_quality(Path(srt_path), required_terms=req_terms))
 
     return PostRenderQualityGateReport(
         passed=len(violations) == 0,
