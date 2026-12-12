@@ -264,6 +264,10 @@ class Canvas2D(ABC):
     ) -> None:
         """Draw label or editorial typography text."""
 
+    def measure_text_width(self, text: str, size: float = 18.0, serif: bool = False) -> float:
+        """Estimate or measure horizontal advance width in pixels."""
+        return float(len(text)) * float(size) * (0.56 if serif else 0.54)
+
     @abstractmethod
     def to_numpy_rgba(self) -> np.ndarray:
         """Return (H, W, 4) uint8 RGBA array."""
@@ -539,6 +543,11 @@ class SkiaCanvas2D(Canvas2D):
         font = self._skia.Font(tf, float(size))
         paint = self._make_paint(color, "fill")
         self._canvas.drawString(text, float(x), float(y), font, paint)
+
+    def measure_text_width(self, text: str, size: float = 18.0, serif: bool = False) -> float:
+        tf = self._typeface_serif if serif else self._typeface_sans
+        font = self._skia.Font(tf, float(size))
+        return float(font.measureText(text))
 
     def to_numpy_rgba(self) -> np.ndarray:
         arr = self._surface.toarray(
@@ -882,6 +891,15 @@ class CairoCanvas2D(Canvas2D):
         self._ctx.move_to(float(x), float(y))
         self._ctx.show_text(text)
         self._ctx.restore()
+
+    def measure_text_width(self, text: str, size: float = 18.0, serif: bool = False) -> float:
+        self._ctx.save()
+        family = "Serif" if serif else "Sans"
+        self._ctx.select_font_face(family, self._cairo.FONT_SLANT_NORMAL, self._cairo.FONT_WEIGHT_BOLD)
+        self._ctx.set_font_size(float(size))
+        ext = self._ctx.text_extents(text)
+        self._ctx.restore()
+        return float(ext.x_advance)
 
     def to_numpy_rgba(self) -> np.ndarray:
         self._surface.flush()

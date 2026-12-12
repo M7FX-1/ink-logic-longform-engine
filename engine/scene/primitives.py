@@ -342,18 +342,37 @@ def render_chapter_card(
     chapter_num: str,
     title: str,
 ) -> None:
-    """Ink-and-Paper editorial magazine chapter card (serif title + thin ink rule + warm wash, NO boxy UI borders)."""
+    """Centered editorial chapter card on warm parchment (#F4EFE6) with 64-76px serif title & ink rule."""
     t = _clamp01(u)
-    ease = 1.0 - (1.0 - t) ** 3
-    cx = canvas.width * 0.14
-    cy = canvas.height * 0.44
-    # Warm watercolor wash band
-    wash_w = 680.0 * ease
-    canvas.draw_ellipse(cx + wash_w * 0.45, cy - 10.0, max(20.0, wash_w * 0.52), 54.0, fill=WATERCOLOR_OCHRE)
-    # Chapter index + serif editorial title + thin ink rule
-    canvas.draw_text(chapter_num.upper(), cx, cy - 52.0, size=22.0, color=CRIMSON_INK, serif=False)
-    canvas.draw_text(title, cx, cy + 8.0, size=56.0, color=INK_DARK, serif=True)
-    canvas.draw_line(cx, cy + 32.0, cx + 520.0 * ease, cy + 32.0, stroke=INK_DARK, stroke_width=2.5)
+    fade_in = min(1.0, t / 0.15) if t < 0.15 else 1.0
+    fade_out = min(1.0, (1.0 - t) / 0.15) if t > 0.85 else 1.0
+    alpha_f = max(0.15, min(fade_in, fade_out))
+    ease = 1.0 - (1.0 - min(1.0, t * 2.2)) ** 3
+
+    w = float(canvas.width)
+    h = float(canvas.height)
+    center_x = w * 0.5
+    center_y = h * 0.50
+
+    canvas.draw_rect(0.0, 0.0, w, h, fill=(244, 239, 230, 255))
+
+    badge_text = chapter_num.upper().strip()
+    badge_size = 26.0
+    badge_w = canvas.measure_text_width(badge_text, size=badge_size, serif=False)
+    badge_color = (CRIMSON_INK[0], CRIMSON_INK[1], CRIMSON_INK[2], int(round(255 * alpha_f)))
+    canvas.draw_text(badge_text, center_x - badge_w * 0.5, center_y - 64.0, size=badge_size, color=badge_color, serif=False)
+
+    title_str = title.strip()
+    title_size = 70.0
+    title_w = canvas.measure_text_width(title_str, size=title_size, serif=True)
+    if title_w > w * 0.78:
+        title_size = max(64.0, title_size * (w * 0.78 / max(1.0, title_w)))
+        title_w = canvas.measure_text_width(title_str, size=title_size, serif=True)
+    ink_color = (INK_DARK[0], INK_DARK[1], INK_DARK[2], int(round(255 * alpha_f)))
+    canvas.draw_text(title_str, center_x - title_w * 0.5, center_y + 18.0, size=title_size, color=ink_color, serif=True)
+
+    rule_half = min(340.0, max(180.0, title_w * 0.52 + 36.0)) * ease
+    canvas.draw_line(center_x - rule_half, center_y + 54.0, center_x + rule_half, center_y + 54.0, stroke=ink_color, stroke_width=3.0)
 
 
 # ---------------------------------------------------------------------------
@@ -401,7 +420,7 @@ def build_warm_paper_texture(width: int = 1920, height: int = 1080, seed: int = 
 class ParallaxStack:
     """6-plane 2.5D parallax compositor with automatic overscan edge-bleed guards."""
 
-    def __init__(self, overscan_scale: float = 1.08) -> None:
+    def __init__(self, overscan_scale: float = 1.12) -> None:
         self.overscan_scale = max(1.04, overscan_scale)
 
     def render(
@@ -413,8 +432,6 @@ class ParallaxStack:
     ) -> None:
         plane_map = {p.name: p for p in planes}
         w, h = float(canvas.width), float(canvas.height)
-        max_pan_x = (self.overscan_scale - 1.0) * w * 0.45
-        max_pan_y = (self.overscan_scale - 1.0) * h * 0.45
 
         for name in PLANE_ORDER:
             plane = plane_map.get(name)
@@ -423,8 +440,10 @@ class ParallaxStack:
             depth = PLANE_DEPTH[name]
             canvas.save()
             if depth > 0.0:
-                # Overscan edge-bleed guard clamps pan + applies scale >= 1.08 on background planes
+                # Overscan edge-bleed guard clamps pan + applies scale >= 1.12 on background planes
                 eff_zoom = max(self.overscan_scale if depth < 1.0 else 1.0, camera.zoom)
+                max_pan_x = max(0.0, (eff_zoom - 1.0) * w * 0.48)
+                max_pan_y = max(0.0, (eff_zoom - 1.0) * h * 0.48)
                 dx = max(-max_pan_x, min(max_pan_x, (camera.pan_x_px + camera.rumble_dx) * depth))
                 dy = max(-max_pan_y, min(max_pan_y, (camera.pan_y_px + camera.rumble_dy) * depth))
                 canvas.translate(w * 0.5 + dx, h * 0.5 + dy)

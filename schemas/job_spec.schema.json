@@ -460,6 +460,18 @@
         "punch_at_s": {
           "type": "number",
           "minimum": 0.0
+        },
+        "entry_reveal": {
+          "type": "string",
+          "enum": [
+            "none",
+            "ink_draw_reveal"
+          ]
+        },
+        "entry_reveal_duration_s": {
+          "type": "number",
+          "minimum": 0.2,
+          "maximum": 2.0
         }
       }
     },
@@ -578,6 +590,15 @@
               }
             }
           }
+        },
+        "framing_preset": {
+          "type": "string",
+          "enum": [
+            "bottom_left",
+            "bottom_right",
+            "side_presenter",
+            "off_screen"
+          ]
         }
       }
     },
@@ -658,7 +679,10 @@
             "cross_dissolve",
             "whip_pan",
             "match_cut",
-            "none"
+            "none",
+            "watercolor_brush_wipe",
+            "page_curl",
+            "parchment_dip"
           ]
         },
         "duration_ms": {

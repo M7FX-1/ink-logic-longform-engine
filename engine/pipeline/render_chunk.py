@@ -42,6 +42,18 @@ from engine.scene.primitives import (
     render_scrolling_timeline,
 )
 from engine.storage import StorageBackend, build_storage_backend
+from engine.transitions.effects import (
+    InkDrawRevealState,
+    build_parchment_grain_bgr,
+    build_watercolor_brush_field,
+    ease_in_out_cubic,
+    page_curl,
+    parchment_dip,
+    watercolor_brush_wipe,
+    whip_pan,
+    zoom_through,
+)
+from engine.transitions.rules import resolve_transition
 
 # Only camera-transform and subtle color/atmosphere effects may run on illustrated scenes.
 ALLOWED_ILLUSTRATED_EFFECTS: frozenset[str] = frozenset(
@@ -89,6 +101,72 @@ def _ease_in_out_sine(t: float) -> float:
     return 0.5 * (1.0 - math.cos(math.pi * clamped))
 
 
+HOST_3A_FRAMING_PRESETS: dict[str, tuple[tuple[float, float], float]] = {
+    "bottom_left": ((0.17, 0.72), 0.62),
+    "bottom_right": ((0.83, 0.72), 0.62),
+    "side_presenter": ((0.21, 0.64), 0.78),
+}
+
+
+def resolve_host_3a_placement(
+    ch: dict[str, Any],
+    canvas_w: float,
+    canvas_h: float,
+    sprite_shape: tuple[int, int] = (512, 512),
+) -> tuple[tuple[float, float], float, tuple[float, float, float, float]] | None:
+    """Resolve Host 3A anchor_xy, scale, and pixel bounding box (x1, y1, x2, y2), or None if off_screen."""
+    preset = str(ch.get("framing_preset") or "").strip().lower()
+    if preset == "off_screen":
+        return None
+    if preset in HOST_3A_FRAMING_PRESETS:
+        anchor_xy, scale = HOST_3A_FRAMING_PRESETS[preset]
+    else:
+        raw_anchor = ch.get("anchor_xy", [0.17, 0.72])
+        anchor_xy = (float(raw_anchor[0]), float(raw_anchor[1]))
+        scale = float(ch.get("scale", 0.62))
+
+    ih, iw = sprite_shape[:2]
+    dw = max(1.0, iw * scale)
+    dh = max(1.0, ih * scale)
+    cx = anchor_xy[0] * canvas_w
+    cy = anchor_xy[1] * canvas_h
+    bbox = (cx - dw * 0.5, cy - dh * 0.5, cx + dw * 0.5, cy + dh * 0.5)
+    return anchor_xy, scale, bbox
+
+
+def compute_callout_layout(
+    text_w: float,
+    canvas_w: float,
+    canvas_h: float,
+    host_3a_bbox: tuple[float, float, float, float] | None,
+) -> tuple[float, float, float, float]:
+    """Compute (rx, ry, rw, rh) inside y: 80..880 on the opposite side of Host 3A with zero overlap."""
+    rw = min(920.0, max(320.0, text_w + 68.0))
+    rh = 66.0
+    margin_x = 104.0
+    # Default lower-left inside safe zone (y <= 880, clear of YouTube progress bar)
+    rx = margin_x
+    ry = min(880.0 - rh, canvas_h - 260.0)  # y = 814..880
+
+    if host_3a_bbox is not None:
+        hx1, hy1, hx2, hy2 = host_3a_bbox
+        h_center_x = (hx1 + hx2) * 0.5
+        # Place on opposite horizontal side of Host 3A
+        if h_center_x < canvas_w * 0.5:
+            rx = max(margin_x, canvas_w - margin_x - rw)
+        else:
+            rx = margin_x
+
+        # Verify zero bounding-box overlap; if still intersecting, shift to top-opposite safe corner (y=96)
+        overlaps_x = rx < hx2 + 24.0 and (rx + rw) > hx1 - 24.0
+        overlaps_y = ry < hy2 + 24.0 and (ry + rh) > hy1 - 24.0
+        if overlaps_x and overlaps_y:
+            ry = 96.0
+
+    ry = max(80.0, min(880.0 - rh, ry))
+    return rx, ry, rw, rh
+
+
 def _eval_cinematic_camera(
     u: float,
     dt: float,
@@ -97,40 +175,40 @@ def _eval_cinematic_camera(
     width: float,
     height: float,
 ) -> tuple[float, float, float]:
-    """Evaluate film-grade eased camera choreography across 5 presets."""
+    """Evaluate smooth documentary camera choreography (1.00->1.12 push-in, 1.12->1.00 pull-out, 9% pan)."""
     layout = str(scene.get("layout_archetype", ""))
-    e = _ease_in_out_sine(u)
+    e = ease_in_out_cubic(u)
     if layout == "chapter_card_editorial":
-        return 1.0 + 0.025 * e, 0.0, 0.0
+        return 1.00 + 0.02 * e, 0.0, 0.0
 
     preset = str(scene.get("camera_preset") or "").strip()
     if preset not in CAMERA_PRESETS:
         preset = CAMERA_PRESETS[abs(seed) % len(CAMERA_PRESETS)]
 
     if preset == "slow_zoom_in":
-        return 1.00 + 0.07 * e, 0.0, -6.0 * (e - 0.5)
+        return 1.00 + 0.12 * e, 0.0, -10.0 * (e - 0.5)
     if preset == "slow_zoom_out":
-        return 1.07 - 0.07 * e, 0.0, 6.0 * (e - 0.5)
+        return 1.12 - 0.12 * e, 0.0, 10.0 * (e - 0.5)
     if preset == "gentle_pan_left":
-        return 1.08, (0.035 - 0.070 * e) * width, 0.0
+        return 1.12, (0.045 - 0.090 * e) * width, (-0.012 + 0.024 * e) * height
     if preset == "gentle_pan_right":
-        return 1.08, (-0.035 + 0.070 * e) * width, 0.0
+        return 1.12, (-0.045 + 0.090 * e) * width, (0.012 - 0.024 * e) * height
 
     # emphasis_punch_in: smooth 0.45 s eased punch at punch_at_s, then gentle drift
     t_cur = max(0.0, min(dt, u * dt))
-    punch_at = float(scene.get("punch_at_s", dt * 0.45))
+    punch_at = float(scene.get("punch_at_s", dt * 0.42))
     punch_dur = 0.45
     if t_cur < punch_at:
-        p = _ease_in_out_sine(t_cur / max(0.1, punch_at))
-        zoom = 1.00 + 0.02 * p
+        p = ease_in_out_cubic(t_cur / max(0.1, punch_at))
+        zoom = 1.00 + 0.03 * p
     elif t_cur < punch_at + punch_dur:
-        p = _ease_in_out_sine((t_cur - punch_at) / punch_dur)
-        zoom = 1.02 + 0.12 * p
+        p = ease_in_out_cubic((t_cur - punch_at) / punch_dur)
+        zoom = 1.03 + 0.11 * p
     else:
         rem = max(0.1, dt - (punch_at + punch_dur))
-        p = _ease_in_out_sine((t_cur - (punch_at + punch_dur)) / rem)
-        zoom = 1.14 + 0.015 * p
-    return zoom, 0.0, -4.0 * e
+        p = ease_in_out_cubic((t_cur - (punch_at + punch_dur)) / rem)
+        zoom = 1.14 + 0.02 * p
+    return zoom, 0.0, -8.0 * (e - 0.5)
 
 
 def _decode_rgba_file(path: Path) -> np.ndarray:
@@ -144,14 +222,22 @@ def _decode_rgba_file(path: Path) -> np.ndarray:
     return cv2.cvtColor(img, cv2.COLOR_BGRA2RGBA)
 
 
-def _make_drop_shadow_rgba(rgba: np.ndarray, opacity: float = 0.22) -> np.ndarray:
-    shadow = np.zeros_like(rgba)
-    shadow[:, :, 0] = 28
-    shadow[:, :, 1] = 24
-    shadow[:, :, 2] = 20
-    alpha = cv2.GaussianBlur(rgba[:, :, 3].astype(np.float32), (15, 15), 5.0)
-    shadow[:, :, 3] = np.clip(alpha * opacity, 0, 255).astype(np.uint8)
-    return shadow
+def _make_drop_shadow_rgba(rgba: np.ndarray, opacity: float = 0.26) -> np.ndarray:
+    """Create a warm-parchment outer halo + soft dark drop shadow behind Host 3A for clean separation."""
+    alpha_f = rgba[:, :, 3].astype(np.float32)
+    halo_alpha = cv2.GaussianBlur(alpha_f, (35, 35), 11.0)
+    shadow_alpha = cv2.GaussianBlur(alpha_f, (17, 17), 5.5)
+
+    out = np.zeros_like(rgba, dtype=np.float32)
+    # Warm parchment halo (#F4EFE6)
+    h_a = np.clip(halo_alpha * 0.58, 0.0, 255.0) / 255.0
+    s_a = np.clip(shadow_alpha * opacity, 0.0, 255.0) / 255.0
+    # Composite dark shadow over warm halo
+    out[:, :, 0] = 244.0 * h_a * (1.0 - s_a) + 28.0 * s_a
+    out[:, :, 1] = 239.0 * h_a * (1.0 - s_a) + 24.0 * s_a
+    out[:, :, 2] = 230.0 * h_a * (1.0 - s_a) + 20.0 * s_a
+    out[:, :, 3] = np.clip((h_a + s_a * (1.0 - h_a)) * 255.0, 0.0, 255.0)
+    return out.astype(np.uint8)
 
 
 def _download_drive_ref(
@@ -522,12 +608,18 @@ def _render_scene_frame(
             rig_type = str(ch.get("rig_type", "stickman"))
             actor_id = str(ch.get("actor_id", ""))
             acting_mode = str(ch.get("acting_mode", "lip_sync"))
-            anchor = ch.get("anchor_xy", [0.19, 0.68])
+            anchor = ch.get("anchor_xy", [0.17, 0.72])
             anchor_xy = (float(anchor[0]), float(anchor[1]))
-            scale = float(ch.get("scale", 0.64))
+            scale = float(ch.get("scale", 0.62))
 
             if (rig_type == "layered_anchor_3a" or actor_id == "host_3a") and sprites_map:
                 curr_key, prev_key, blend = _resolve_sprite_crossfade(ch, t_cur, sprites_map, fade_s=0.18)
+                placed = resolve_host_3a_placement(
+                    ch, float(c.width), float(c.height), sprites_map[curr_key].shape[:2]
+                )
+                if placed is None:
+                    continue
+                anchor_xy, scale, _ = placed
                 # Smooth 250 ms eased fade + subtle vertical slide-in/out for Host 3A
                 fade_io_s = 0.25
                 alpha_io = 1.0
@@ -613,13 +705,36 @@ def _render_scene_frame(
         label = title_text[:48]
         if not label:
             return
-        # Crisp lower-third editorial stat ribbon (safe zone x >= 120, y <= 940)
-        ribbon_w = min(820.0, max(280.0, len(label) * 16.5 + 52.0))
-        rx = 120.0
-        ry = float(c.height) - 148.0
-        c.draw_rounded_rect(rx, ry, ribbon_w, 50.0, 8.0, fill=(247, 243, 234, 232))
-        c.draw_line(rx + 12.0, ry + 44.0, rx + ribbon_w - 12.0, ry + 44.0, stroke=CRIMSON_INK, stroke_width=2.5)
-        c.draw_text(label, rx + 20.0, ry + 33.0, size=26.0, color=INK_DARK, serif=True)
+
+        # Determine active Host 3A bounding box to guarantee zero overlap
+        host_3a_bbox: tuple[float, float, float, float] | None = None
+        sprites_map = host_3a_sprites or {}
+        for ch in scene.get("characters", []):
+            if ch.get("rig_type") == "layered_anchor_3a" or ch.get("actor_id") == "host_3a":
+                sp_shape = next(iter(sprites_map.values())).shape[:2] if sprites_map else (512, 512)
+                placed = resolve_host_3a_placement(ch, float(c.width), float(c.height), sp_shape)
+                if placed is not None:
+                    host_3a_bbox = placed[2]
+                break
+
+        font_size = 36.0
+        text_w = c.measure_text_width(label, size=font_size, serif=True)
+        rx, ry, rw, rh = compute_callout_layout(text_w, float(c.width), float(c.height), host_3a_bbox)
+        # Subtle drop shadow
+        c.draw_rounded_rect(rx + 5.0, ry + 7.0, rw, rh, 10.0, fill=(28, 24, 20, 42))
+        # Warm-paper card with crisp dark-ink border
+        c.draw_rounded_rect(
+            rx,
+            ry,
+            rw,
+            rh,
+            10.0,
+            fill=(247, 243, 234, 244),
+            stroke=INK_DARK,
+            stroke_width=2.5,
+        )
+        c.draw_line(rx + 16.0, ry + rh - 8.0, rx + rw - 16.0, ry + rh - 8.0, stroke=CRIMSON_INK, stroke_width=3.0)
+        c.draw_text(label, rx + (rw - text_w) * 0.5, ry + 45.0, size=font_size, color=INK_DARK, serif=True)
 
     planes = [
         ParallaxPlane("bg_paper", draw_bg),
@@ -668,33 +783,162 @@ def render_chunk_from_manifest(
     registry = (EffectRegistry(plugins_dir) if plugins_dir else EffectRegistry()).discover()
     canvas = create_canvas(w, h, backend=backend)  # type: ignore[arg-type]
     paper_tex = build_warm_paper_texture(w, h, seed=base_seed)
-    parallax = ParallaxStack(overscan_scale=1.08)
+    paper_bgr = build_parchment_grain_bgr(h, w, seed=base_seed)
+    parallax = ParallaxStack(overscan_scale=1.12)
+
+    scenes_list = chunk["scenes"]
+    n_scenes = len(scenes_list)
+    scene_n_frames = [max(1, int(round(float(sc["duration_s"]) * fps))) for sc in scenes_list]
+
+    # Precompute within-chunk transition slices between consecutive scenes
+    trans_between: list[tuple[str, int, int]] = []  # (t_type, t_frames, half_frames)
+    for sc_idx in range(max(0, n_scenes - 1)):
+        t_out = scenes_list[sc_idx].get("transition_out", {})
+        rule = resolve_transition(
+            str(t_out.get("situation_tag", "same_topic_continuation")),
+            override_type=t_out.get("type"),
+            override_duration_ms=t_out.get("duration_ms"),
+        )
+        t_type = rule.transition_type
+        if (
+            rule.duration_ms > 0
+            and t_type
+            in (
+                "watercolor_brush_wipe",
+                "ink_wipe",
+                "whip_pan",
+                "zoom_through",
+                "page_turn",
+                "page_curl",
+                "fade_to_paper",
+                "parchment_dip",
+                "cross_dissolve",
+            )
+        ):
+            max_tf = min(scene_n_frames[sc_idx] // 3, scene_n_frames[sc_idx + 1] // 3)
+            tf = min(max_tf, max(2, int(round((rule.duration_ms / 1000.0) * fps))))
+            if tf >= 2:
+                trans_between.append((t_type, tf, tf // 2))
+            else:
+                trans_between.append(("hard_cut", 0, 0))
+        else:
+            trans_between.append(("hard_cut", 0, 0))
+
+    def _render_frame_bgr(sc_obj: dict[str, Any], f_idx: int, total_f: int, s_seed: int) -> np.ndarray:
+        u_val = f_idx / float(max(1, total_f - 1)) if total_f > 1 else 0.0
+        _render_scene_frame(
+            canvas,
+            sc_obj,
+            u_val,
+            float(sc_obj["duration_s"]),
+            s_seed,
+            paper_tex,
+            registry,
+            parallax,
+            rgba_cache=rgba_cache,
+            host_3a_rig=host_3a_rig,
+            host_3a_sprites=host_3a_sprites,
+            host_3a_shadows=host_3a_shadows,
+        )
+        rgba_arr = canvas.to_numpy_rgba()
+        return cv2.cvtColor(rgba_arr, cv2.COLOR_RGBA2BGR)
+
+    def _bgr_to_rgba_bytes(bgr: np.ndarray) -> bytes:
+        rgba_out = np.empty((h, w, 4), dtype=np.uint8)
+        rgba_out[:, :, :3] = bgr[:, :, ::-1]
+        rgba_out[:, :, 3] = 255
+        return rgba_out.tobytes()
 
     local_chunk = work_dir / "chunks" / f"chunk_{chunk_index:04d}_{chunk['chunk_hash']}.mp4"
     frames_written = 0
+    prev_tail_bgr: list[np.ndarray] = []
+
     with FFmpegVideoPipe(local_chunk, width=w, height=h, fps=fps) as pipe:
-        for sc_idx, sc in enumerate(chunk["scenes"]):
+        for sc_idx, sc in enumerate(scenes_list):
             dur_s = float(sc["duration_s"])
-            n_frames = max(1, int(round(dur_s * fps)))
+            n_frames = scene_n_frames[sc_idx]
             scene_seed = base_seed + chunk_index * 1000 + sc_idx
-            for f in range(n_frames):
-                u = f / float(max(1, n_frames - 1)) if n_frames > 1 else 0.0
-                _render_scene_frame(
-                    canvas,
-                    sc,
-                    u,
-                    dur_s,
-                    scene_seed,
-                    paper_tex,
-                    registry,
-                    parallax,
-                    rgba_cache=rgba_cache,
-                    host_3a_rig=host_3a_rig,
-                    host_3a_sprites=host_3a_sprites,
-                    host_3a_shadows=host_3a_shadows,
+
+            in_type, in_tf, in_half = trans_between[sc_idx - 1] if sc_idx > 0 else ("hard_cut", 0, 0)
+            out_type, out_tf, out_half = trans_between[sc_idx] if sc_idx < n_scenes - 1 else ("hard_cut", 0, 0)
+
+            start_body_f = in_tf - in_half if in_tf > 0 else 0
+            end_body_f = n_frames - out_half if out_tf > 0 else n_frames
+
+            # Optional shot-entry ink_draw_reveal state
+            reveal_state: InkDrawRevealState | None = None
+            reveal_frames = 0
+            if str(sc.get("entry_reveal", "none")) == "ink_draw_reveal":
+                reveal_dur_s = float(sc.get("entry_reveal_duration_s", 0.85))
+                reveal_frames = min(n_frames // 2, max(2, int(round(reveal_dur_s * fps))))
+                first_bgr = _render_frame_bgr(sc, 0, n_frames, scene_seed)
+                reveal_state = InkDrawRevealState.prepare(
+                    first_bgr, duration_s=reveal_dur_s, seed=scene_seed, paper_bgr=paper_bgr
                 )
-                pipe.write_frame(canvas.to_raw_rgba_bytes())
+
+            # 1. Incoming transition from previous scene
+            if in_tf > 0 and len(prev_tail_bgr) == in_tf:
+                brush_field = (
+                    build_watercolor_brush_field(h, w, seed=scene_seed)
+                    if in_type in ("watercolor_brush_wipe", "ink_wipe")
+                    else None
+                )
+                for ti in range(in_tf):
+                    tu = (ti + 1) / float(in_tf)
+                    fa = prev_tail_bgr[ti]
+                    fb = _render_frame_bgr(sc, ti, n_frames, scene_seed)
+                    if reveal_state is not None and ti < reveal_frames:
+                        reveal_state.target_f = fb.astype(np.float32)
+                        fb = reveal_state.render_at_time(((ti + 1) / float(fps)))
+                    if in_type in ("watercolor_brush_wipe", "ink_wipe"):
+                        comp = watercolor_brush_wipe(fa, fb, tu, seed=scene_seed, brush_field=brush_field)
+                    elif in_type == "whip_pan":
+                        comp = whip_pan(fa, fb, tu, direction="left")
+                    elif in_type == "zoom_through":
+                        comp = zoom_through(fa, fb, tu)
+                    elif in_type in ("page_turn", "page_curl"):
+                        comp = page_curl(fa, fb, tu)
+                    elif in_type == "cross_dissolve":
+                        comp = cv2.addWeighted(fa, 1.0 - tu, fb, tu, 0.0)
+                    else:
+                        comp = parchment_dip(fa, fb, tu, mode="parchment")
+                    pipe.write_frame(_bgr_to_rgba_bytes(comp))
+                    frames_written += 1
+                prev_tail_bgr = []
+
+            # 2. Main body frames of current scene
+            for f in range(start_body_f, end_body_f):
+                if reveal_state is not None and f < reveal_frames:
+                    cur_bgr = _render_frame_bgr(sc, f, n_frames, scene_seed)
+                    reveal_state.target_f = cur_bgr.astype(np.float32)
+                    comp = reveal_state.render_at_time((f + 1) / float(fps))
+                    pipe.write_frame(_bgr_to_rgba_bytes(comp))
+                else:
+                    u = f / float(max(1, n_frames - 1)) if n_frames > 1 else 0.0
+                    _render_scene_frame(
+                        canvas,
+                        sc,
+                        u,
+                        dur_s,
+                        scene_seed,
+                        paper_tex,
+                        registry,
+                        parallax,
+                        rgba_cache=rgba_cache,
+                        host_3a_rig=host_3a_rig,
+                        host_3a_sprites=host_3a_sprites,
+                        host_3a_shadows=host_3a_shadows,
+                    )
+                    pipe.write_frame(canvas.to_raw_rgba_bytes())
                 frames_written += 1
+
+            # 3. Buffer tail frames if outgoing transition into next scene
+            if out_tf > 0:
+                prev_tail_bgr = []
+                tail_start = max(0, n_frames - out_tf)
+                for tf_i in range(out_tf):
+                    f_src = min(n_frames - 1, tail_start + tf_i)
+                    prev_tail_bgr.append(_render_frame_bgr(sc, f_src, n_frames, scene_seed))
 
     storage.upload(local_chunk, remote_key)
     local_chunk.unlink(missing_ok=True)

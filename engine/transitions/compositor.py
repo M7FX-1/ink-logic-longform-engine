@@ -12,6 +12,14 @@ import cv2
 import numpy as np
 
 from engine.render.pipe import FFmpegVideoPipe
+from engine.transitions.effects import (
+    build_watercolor_brush_field,
+    page_curl,
+    parchment_dip,
+    watercolor_brush_wipe,
+    whip_pan,
+    zoom_through,
+)
 from engine.transitions.rules import TransitionRule
 
 _PAPER_BG_BGR = np.array([228, 240, 246], dtype=np.uint8)  # Warm parchment in BGR
@@ -174,9 +182,13 @@ def render_xfade_slice(
             "-c:v",
             "libx264",
             "-preset",
-            "fast",
+            "medium",
             "-crf",
-            "20",
+            "22",
+            "-maxrate",
+            "5000k",
+            "-bufsize",
+            "10000k",
             "-g",
             str(fps * 2),
             "-keyint_min",
@@ -256,9 +268,13 @@ def render_ink_wipe_maskedmerge(
                 "-c:v",
                 "libx264",
                 "-preset",
-                "fast",
+                "medium",
                 "-crf",
-                "20",
+                "22",
+                "-maxrate",
+                "5000k",
+                "-bufsize",
+                "10000k",
                 "-g",
                 str(fps * 2),
                 "-keyint_min",
@@ -292,51 +308,33 @@ def render_opencv_slice(
     frames_a = _read_tail_frames_bgr(clip_a, n_frames)
     frames_b = _read_head_frames_bgr(clip_b, n_frames)
 
-    paper_bgr = np.broadcast_to(_PAPER_BG_BGR, (h, w, 3)).copy()
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    brush_field = (
+        build_watercolor_brush_field(h, w, seed=2026)
+        if transition_type in ("watercolor_brush_wipe", "ink_wipe")
+        else None
+    )
 
     with FFmpegVideoPipe(output_path, width=w, height=h, fps=fps) as pipe:
         rgba = np.empty((h, w, 4), dtype=np.uint8)
         rgba[:, :, 3] = 255
         for i in range(n_frames):
             t = (i + 1) / float(n_frames)
-            ease = t * t * (3.0 - 2.0 * t)
             fa = frames_a[i]
             fb = frames_b[i]
 
             if transition_type == "zoom_through":
-                # Scale clip A up around center while blending in clip B
-                z = 1.0 + 0.35 * ease
-                mat = cv2.getRotationMatrix2D((w * 0.5, h * 0.5), 0.0, z)
-                zoomed_a = cv2.warpAffine(fa, mat, (w, h), borderMode=cv2.BORDER_REFLECT_101)
-                comp = cv2.addWeighted(zoomed_a, 1.0 - ease, fb, ease, 0.0)
+                comp = zoom_through(fa, fb, t)
             elif transition_type == "whip_pan":
-                shift = int(round(w * ease))
-                comp = np.empty_like(fa)
-                if shift < w:
-                    comp[:, : w - shift] = fa[:, shift:]
-                if shift > 0:
-                    comp[:, w - shift :] = fb[:, :shift]
-                comp = cv2.GaussianBlur(comp, (15, 1), 0)
-            elif transition_type == "page_turn":
-                fold_x = max(1, min(w - 1, int(round(w * (1.0 - ease)))))
-                comp = fb.copy()
-                comp[:, :fold_x] = fa[:, :fold_x]
-                # Subtle ink crease shadow along page fold
-                crease_w = min(24, w - fold_x)
-                if crease_w > 0:
-                    comp[:, fold_x : fold_x + crease_w] = (
-                        comp[:, fold_x : fold_x + crease_w].astype(np.float32) * 0.78
-                    ).astype(np.uint8)
+                comp = whip_pan(fa, fb, t, direction="left")
+            elif transition_type in ("page_turn", "page_curl"):
+                comp = page_curl(fa, fb, t)
+            elif transition_type in ("watercolor_brush_wipe", "ink_wipe"):
+                comp = watercolor_brush_wipe(fa, fb, t, brush_field=brush_field)
             else:
-                # fade_to_paper (default): A -> parchment paper -> B
-                if t < 0.5:
-                    p = t * 2.0
-                    comp = cv2.addWeighted(fa, 1.0 - p, paper_bgr, p, 0.0)
-                else:
-                    p = (t - 0.5) * 2.0
-                    comp = cv2.addWeighted(paper_bgr, 1.0 - p, fb, p, 0.0)
+                # fade_to_paper / parchment_dip (default)
+                comp = parchment_dip(fa, fb, t, mode="parchment")
 
             rgba[:, :, :3] = comp[:, :, ::-1]  # BGR -> RGB
             pipe.write_frame(memoryview(rgba).cast("B"))
@@ -361,9 +359,13 @@ def _trim_video_segment(src: Path, dst: Path, start_s: float, duration_s: float,
             "-c:v",
             "libx264",
             "-preset",
-            "fast",
+            "medium",
             "-crf",
-            "20",
+            "22",
+            "-maxrate",
+            "5000k",
+            "-bufsize",
+            "10000k",
             "-g",
             str(fps * 2),
             "-keyint_min",
