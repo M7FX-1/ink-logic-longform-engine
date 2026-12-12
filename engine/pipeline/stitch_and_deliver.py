@@ -12,7 +12,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from engine.qc.gates import compute_kiv_routing, run_full_qc_gates
+from engine.qc.gates import compute_kiv_routing, evaluate_post_render_quality, run_full_qc_gates
 from engine.storage import GoogleDriveStorageBackend, StorageBackend, build_storage_backend
 from engine.transitions.compositor import stitch_with_transitions
 from engine.transitions.rules import TransitionRule
@@ -233,8 +233,15 @@ def run_stitch_and_deliver(
         expected_fps=fps,
         target_lufs=float(manifest["episode_meta"]["audio_loudness_lufs"]),
     )
+    post_gate = evaluate_post_render_quality(
+        final_mp4,
+        manifest=manifest,
+        video_duration_s=qc_report.video_duration_s,
+    )
+    enforce_post_gate = bool(float(manifest.get("total_duration_s", 0.0)) >= 60.0)
     policy_ok = bool(manifest.get("policy_firewall", {}).get("passed", True))
-    kiv_verdict = compute_kiv_routing(qc_report, policy_passed=policy_ok)
+    effective_ok = policy_ok and (post_gate.passed or not enforce_post_gate)
+    kiv_verdict = compute_kiv_routing(qc_report, policy_passed=effective_ok)
 
     video_key = f"deliverables/{job_id}/{final_mp4.name}"
     srt_key = f"deliverables/{job_id}/{srt_path.name}"
@@ -259,7 +266,7 @@ def run_stitch_and_deliver(
 
     report = {
         "job_id": job_id,
-        "status": "SUCCESS" if qc_report.passed and policy_ok else "FAILED",
+        "status": "SUCCESS" if qc_report.passed and effective_ok else "FAILED",
         "kiv_routing_recommendation": kiv_verdict,
         "error_code": qc_report.error_codes[0] if qc_report.error_codes else None,
         "outputs": {
@@ -283,7 +290,22 @@ def run_stitch_and_deliver(
             "speech_dynamic_range_db": qc_report.dynamic_range_db,
             "active_speech_ratio": qc_report.active_speech_ratio,
             "distinct_layouts": manifest.get("policy_firewall", {}).get("distinct_layouts", 0),
-            "max_static_hold_s": manifest.get("policy_firewall", {}).get("max_static_hold_s", 0.0),
+            "max_static_hold_s": post_gate.max_static_hold_s,
+            "max_scene_duration_s": post_gate.max_scene_duration_s,
+            "avg_bitrate_mbps": post_gate.avg_bitrate_mbps,
+            "callout_3a_overlap_count": post_gate.callout_3a_overlap_count,
+            "hard_cut_pct": post_gate.hard_cut_pct,
+            "transition_mix": post_gate.transition_mix,
+        },
+        "post_render_quality_gate": {
+            "passed": post_gate.passed,
+            "max_scene_duration_s": post_gate.max_scene_duration_s,
+            "file_size_mb": post_gate.file_size_mb,
+            "avg_bitrate_mbps": post_gate.avg_bitrate_mbps,
+            "callout_3a_overlap_count": post_gate.callout_3a_overlap_count,
+            "hard_cut_pct": post_gate.hard_cut_pct,
+            "transition_mix": post_gate.transition_mix,
+            "violations": post_gate.violations,
         },
         "qc_checks": {
             "av_sync": qc_report.av_sync,

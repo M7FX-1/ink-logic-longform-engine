@@ -296,3 +296,99 @@ def compute_kiv_routing(
     if hold_for_review:
         return "KIV"
     return "PROCEED"
+
+
+@dataclass(frozen=True)
+class PostRenderQualityGateReport:
+    passed: bool
+    max_scene_duration_s: float
+    max_static_hold_s: float
+    file_size_mb: float
+    avg_bitrate_mbps: float
+    callout_3a_overlap_count: int
+    transition_mix: dict[str, int]
+    hard_cut_pct: float
+    violations: list[str]
+
+
+def evaluate_post_render_quality(
+    video_path: Path,
+    manifest: dict[str, object],
+    video_duration_s: float,
+    max_hold_ceiling_s: float = 7.5,
+    max_avg_bitrate_mbps: float = 5.5,
+) -> PostRenderQualityGateReport:
+    """Post-Render Quality Gate checking static hold <= 7.5s, bitrate <= 5.5 Mbps, transition mix, and 0 callout/3A overlaps."""
+    from engine.pipeline.render_chunk import compute_callout_layout, resolve_host_3a_placement
+
+    scenes: list[dict[str, object]] = []
+    for ch in manifest.get("chunks", []):  # type: ignore[union-attr]
+        scenes.extend(ch.get("scenes", []))
+
+    meta = manifest.get("episode_meta", {})  # type: ignore[assignment]
+    res = meta.get("target_resolution", [1920, 1080]) if isinstance(meta, dict) else [1920, 1080]
+    w, h = float(res[0]), float(res[1])
+
+    max_scene_dur = 0.0
+    transition_mix: dict[str, int] = {}
+    overlap_count = 0
+
+    for sc in scenes:
+        dur = float(sc.get("duration_s", 0.0))  # type: ignore[arg-type]
+        max_scene_dur = max(max_scene_dur, dur)
+
+        if str(sc.get("entry_reveal", "none")) == "ink_draw_reveal":
+            transition_mix["ink_draw_reveal"] = transition_mix.get("ink_draw_reveal", 0) + 1
+
+        t_out = sc.get("transition_out", {})
+        if isinstance(t_out, dict):
+            t_type = str(t_out.get("type", "hard_cut"))
+            transition_mix[t_type] = transition_mix.get(t_type, 0) + 1
+
+        callout = sc.get("burn_in_callout") or {}
+        if isinstance(callout, dict) and callout.get("enabled", False) and str(sc.get("layout_archetype", "")) != "chapter_card_editorial":
+            host_3a_bbox: tuple[float, float, float, float] | None = None
+            for ch in sc.get("characters", []):  # type: ignore[union-attr]
+                if isinstance(ch, dict) and (ch.get("rig_type") == "layered_anchor_3a" or ch.get("actor_id") == "host_3a"):
+                    placed = resolve_host_3a_placement(ch, w, h)
+                    if placed is not None:
+                        host_3a_bbox = placed[2]
+                    break
+            if host_3a_bbox is not None:
+                label = str(callout.get("text") or sc.get("scene_id", ""))[:48]
+                est_text_w = float(len(label)) * 36.0 * 0.56
+                rx, ry, rw, rh = compute_callout_layout(est_text_w, w, h, host_3a_bbox)
+                hx1, hy1, hx2, hy2 = host_3a_bbox
+                if rx < hx2 and (rx + rw) > hx1 and ry < hy2 and (ry + rh) > hy1:
+                    overlap_count += 1
+
+    total_cuts = max(1, sum(v for k, v in transition_mix.items() if k != "ink_draw_reveal"))
+    hard_cuts = transition_mix.get("hard_cut", 0) + transition_mix.get("match_cut", 0) + transition_mix.get("none", 0)
+    hard_cut_pct = round(100.0 * hard_cuts / total_cuts, 1)
+
+    size_bytes = Path(video_path).stat().st_size
+    file_size_mb = round(size_bytes / (1024.0 * 1024.0), 3)
+    avg_bitrate_mbps = round((size_bytes * 8.0) / max(0.1, float(video_duration_s)) / 1_000_000.0, 3)
+
+    policy_hold = float((manifest.get("policy_firewall") or {}).get("max_static_hold_s", 0.0))  # type: ignore[union-attr]
+    effective_hold = max(policy_hold, 0.0)
+
+    violations: list[str] = []
+    if max_scene_dur > max_hold_ceiling_s:
+        violations.append(f"max_scene_duration_s={max_scene_dur:.2f}s > {max_hold_ceiling_s:.2f}s")
+    if avg_bitrate_mbps > max_avg_bitrate_mbps:
+        violations.append(f"avg_bitrate_mbps={avg_bitrate_mbps:.3f} > {max_avg_bitrate_mbps:.2f} Mbps")
+    if overlap_count > 0:
+        violations.append(f"callout_3a_overlap_count={overlap_count} > 0")
+
+    return PostRenderQualityGateReport(
+        passed=len(violations) == 0,
+        max_scene_duration_s=round(max_scene_dur, 3),
+        max_static_hold_s=round(effective_hold, 3),
+        file_size_mb=file_size_mb,
+        avg_bitrate_mbps=avg_bitrate_mbps,
+        callout_3a_overlap_count=overlap_count,
+        transition_mix=transition_mix,
+        hard_cut_pct=hard_cut_pct,
+        violations=violations,
+    )

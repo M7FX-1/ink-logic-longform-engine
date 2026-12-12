@@ -214,10 +214,13 @@ _BACKEND_FOR_TYPE: dict[str, TransitionBackend] = {
     "none": "skia_python",
     "cross_dissolve": "ffmpeg_xfade",
     "ink_wipe": "maskedmerge",
+    "watercolor_brush_wipe": "opencv_slice",
     "zoom_through": "opencv_slice",
     "whip_pan": "opencv_slice",
     "page_turn": "opencv_slice",
+    "page_curl": "opencv_slice",
     "fade_to_paper": "opencv_slice",
+    "parchment_dip": "opencv_slice",
 }
 
 
