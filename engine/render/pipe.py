@@ -16,8 +16,10 @@ class FFmpegVideoPipe:
         width: int = 1920,
         height: int = 1080,
         fps: int = 30,
-        crf: int = 20,
-        preset: str = "fast",
+        crf: int = 22,
+        preset: str = "medium",
+        maxrate: str | None = "5000k",
+        bufsize: str | None = "10000k",
         extra_args: Sequence[str] | None = None,
     ) -> None:
         self.output_path = Path(output_path)
@@ -27,6 +29,8 @@ class FFmpegVideoPipe:
         self.fps = fps
         self.crf = crf
         self.preset = preset
+        self.maxrate = maxrate
+        self.bufsize = bufsize
         self.extra_args = list(extra_args or [])
         self._proc: subprocess.Popen[bytes] | None = None
         self.frames_written = 0
@@ -56,6 +60,8 @@ class FFmpegVideoPipe:
             self.preset,
             "-crf",
             str(self.crf),
+            *(["-maxrate", self.maxrate] if self.maxrate else []),
+            *(["-bufsize", self.bufsize] if self.bufsize else []),
             "-g",
             str(self.fps * 2),
             "-keyint_min",
