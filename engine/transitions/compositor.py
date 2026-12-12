@@ -14,6 +14,7 @@ import numpy as np
 from engine.render.pipe import FFmpegVideoPipe
 from engine.transitions.effects import (
     build_watercolor_brush_field,
+    foreground_wipe,
     page_curl,
     parchment_dip,
     watercolor_brush_wipe,
@@ -332,6 +333,8 @@ def render_opencv_slice(
                 comp = page_curl(fa, fb, t)
             elif transition_type in ("watercolor_brush_wipe", "ink_wipe"):
                 comp = watercolor_brush_wipe(fa, fb, t, brush_field=brush_field)
+            elif transition_type == "foreground_wipe":
+                comp = foreground_wipe(fa, fb, t, direction="left")
             else:
                 # fade_to_paper / parchment_dip (default)
                 comp = parchment_dip(fa, fb, t, mode="parchment")

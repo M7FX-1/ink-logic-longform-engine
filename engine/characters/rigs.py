@@ -453,13 +453,22 @@ class LayeredAnchor3ARig:
         bh, bw = self.body_rgba.shape[:2]
         hh, hw = self.head_rgba.shape[:2]
 
-        body_w = bw * scale
-        body_h = bh * scale
-        body_x = anchor_xy[0] * canvas.width - body_w * 0.5
-        body_y = anchor_xy[1] * canvas.height - body_h * 0.5 + idle.breath_body_dy
+        breath_scale = 1.0 + 0.008 * math.sin(2.0 * math.pi * 0.28 * t_s)
+        sway_deg = 0.75 * math.sin(2.0 * math.pi * 0.22 * t_s + 0.5)
+        eff_scale = scale * breath_scale
+        body_w = bw * eff_scale
+        body_h = bh * eff_scale
+        body_cx = anchor_xy[0] * canvas.width
+        body_cy = anchor_xy[1] * canvas.height + idle.breath_body_dy
+        body_x = body_cx - body_w * 0.5
+        body_y = body_cy - body_h * 0.5
 
-        # 1. Body plate
-        canvas.draw_image_rgba(self.body_rgba, body_x, body_y, body_w, body_h)
+        # 1. Body plate (with subtle breathing scale & gentle micro-sway)
+        canvas.save()
+        canvas.translate(body_cx, body_cy)
+        canvas.rotate(sway_deg)
+        canvas.draw_image_rgba(self.body_rgba, -body_w * 0.5, -body_h * 0.5, body_w, body_h)
+        canvas.restore()
 
         # 2. Neck-pivoted Head plate + Face overlay inheriting head affine transforms
         neck_x = body_x + self.calibration.neck_pivot[0] * body_w + params.head_dx * scale

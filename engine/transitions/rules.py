@@ -221,6 +221,7 @@ _BACKEND_FOR_TYPE: dict[str, TransitionBackend] = {
     "page_curl": "opencv_slice",
     "fade_to_paper": "opencv_slice",
     "parchment_dip": "opencv_slice",
+    "foreground_wipe": "opencv_slice",
 }
 
 

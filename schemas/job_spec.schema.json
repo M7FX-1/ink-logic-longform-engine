@@ -354,6 +354,13 @@
             },
             "anchor_word_id": {
               "type": "string"
+            },
+            "callout_z_order": {
+              "type": "string",
+              "enum": [
+                "above_all",
+                "behind_foreground"
+              ]
             }
           }
         },
@@ -371,12 +378,33 @@
           "items": {
             "type": "object",
             "additionalProperties": true,
-            "required": [
-              "layer_id",
-              "asset_ref"
+            "anyOf": [
+              {
+                "required": [
+                  "image_ref"
+                ]
+              },
+              {
+                "required": [
+                  "asset_ref"
+                ]
+              }
             ],
             "properties": {
               "layer_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "role": {
+                "type": "string",
+                "enum": [
+                  "bg",
+                  "mid",
+                  "subject",
+                  "fg"
+                ]
+              },
+              "image_ref": {
                 "type": "string",
                 "minLength": 1
               },
@@ -384,7 +412,25 @@
                 "type": "string",
                 "minLength": 1
               },
+              "depth_z": {
+                "type": "number",
+                "minimum": 0.0,
+                "maximum": 1.4
+              },
+              "motion_preset": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "bob_sea",
+                  "float_air",
+                  "pendulum_sway",
+                  "spin_dial"
+                ]
+              },
               "plane": {
+                "type": "string"
+              },
+              "depth_plane": {
                 "type": "string"
               },
               "x_norm": {
@@ -398,6 +444,17 @@
               },
               "opacity": {
                 "type": "number"
+              },
+              "alpha": {
+                "type": "number"
+              },
+              "pivot_xy": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 2,
+                "maxItems": 2
               },
               "motion": {
                 "type": "object"
@@ -472,6 +529,13 @@
           "type": "number",
           "minimum": 0.2,
           "maximum": 2.0
+        },
+        "callout_z_order": {
+          "type": "string",
+          "enum": [
+            "above_all",
+            "behind_foreground"
+          ]
         }
       }
     },
@@ -682,7 +746,8 @@
             "none",
             "watercolor_brush_wipe",
             "page_curl",
-            "parchment_dip"
+            "parchment_dip",
+            "foreground_wipe"
           ]
         },
         "duration_ms": {
