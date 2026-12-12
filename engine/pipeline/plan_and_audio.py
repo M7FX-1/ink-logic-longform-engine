@@ -116,6 +116,7 @@ def _align_gemini_charon_wav_to_scenes(
     if not all_words:
         raise RuntimeError("ERR_TTS_FAILED: faster-whisper extracted zero spoken words from Charon WAV")
 
+    # Partition aligned words sequentially across scenes by each scene's script word ratio
     script_counts = [max(1, len(str((sc.get("narration") or {}).get("text") or "").split())) for sc in scenes]
     total_script_words = sum(script_counts)
     n_aligned = len(all_words)
@@ -131,6 +132,14 @@ def _align_gemini_charon_wav_to_scenes(
         boundaries.append(round(b_time, 4))
         word_cursor = next_cursor
     boundaries.append(round(total_wav_dur, 4))
+
+    # Enforce tight 1.8-2.2 s duration on editorial chapter cards, shifting excess to next scene
+    for idx, sc in enumerate(scenes[:-1]):
+        if sc.get("layout_archetype") == "chapter_card_editorial":
+            cur_d = boundaries[idx + 1] - boundaries[idx]
+            target_d = max(1.8, min(2.15, cur_d))
+            max_next = boundaries[idx + 2] - 0.8
+            boundaries[idx + 1] = round(min(max_next, boundaries[idx] + target_d), 4)
 
     for idx, sc in enumerate(scenes):
         s0, s1 = boundaries[idx], boundaries[idx + 1]
@@ -350,6 +359,7 @@ def run_plan_and_audio(
         else:
             raise RuntimeError(f"ERR_TTS_FAILED: Unsupported voice.engine '{voice_engine}'")
 
+    # Govern effects & apply 4-tier CPU degradation per scene
     max_tier_used = 0
     cursor_s = 0.0
     governed_scenes: list[dict[str, Any]] = []
