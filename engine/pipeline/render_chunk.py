@@ -49,6 +49,7 @@ from engine.transitions.effects import (
     build_parchment_grain_bgr,
     build_watercolor_brush_field,
     ease_in_out_cubic,
+    foreground_wipe,
     page_curl,
     parchment_dip,
     select_whip_pan_direction,
@@ -227,6 +228,95 @@ def _eval_cinematic_camera(
     return zoom, 0.0, -8.0 * (e - 0.5)
 
 
+def compute_parallax_layer_transform(
+    cam: CameraState,
+    depth_z: float,
+    motion_preset: str,
+    t_s: float,
+    canvas_w: float,
+    canvas_h: float,
+    is_bg: bool = False,
+    seed: int = 0,
+) -> tuple[float, float, float, float]:
+    """Compute (dx_px, dy_px, zoom, angle_deg) for a 2.5D parallax layer at depth_z in [0.0, 1.4].
+
+    Higher depth_z produces strictly larger camera-driven parallax displacement than lower depth_z.
+    """
+    z = max(0.0, min(1.4, float(depth_z)))
+    zoom_delta = cam.zoom - 1.0
+    layer_zoom = 1.0 + zoom_delta * (0.45 + 0.55 * z)
+    if is_bg:
+        layer_zoom = max(1.14, layer_zoom)
+
+    dx = (cam.pan_x_px + cam.rumble_dx) * z
+    dy = (cam.pan_y_px + cam.rumble_dy) * z
+
+    if is_bg:
+        max_px = max(0.0, (layer_zoom - 1.0) * canvas_w * 0.48)
+        max_py = max(0.0, (layer_zoom - 1.0) * canvas_h * 0.48)
+        dx = max(-max_px, min(max_px, dx))
+        dy = max(-max_py, min(max_py, dy))
+
+    angle_deg = 0.0
+    preset = str(motion_preset or "none").strip().lower()
+    phase = (abs(int(seed)) % 100) * 0.0628
+
+    if preset == "bob_sea":
+        dy += 8.0 * math.sin(2.0 * math.pi * 0.42 * t_s + phase)
+        angle_deg += 1.6 * math.sin(2.0 * math.pi * 0.31 * t_s + phase + 0.4)
+    elif preset == "float_air":
+        dy += 10.0 * math.sin(2.0 * math.pi * 0.28 * t_s + phase)
+        dx += 4.5 * math.cos(2.0 * math.pi * 0.19 * t_s + phase)
+    elif preset == "pendulum_sway":
+        angle_deg += 2.8 * math.sin(2.0 * math.pi * 0.35 * t_s + phase)
+    elif preset == "spin_dial":
+        angle_deg += t_s * 18.0
+
+    return dx, dy, layer_zoom, angle_deg
+
+
+def _single_layer_entry_spring_and_tilt(
+    u: float,
+    dt: float,
+    scene: dict[str, Any],
+    seed: int,
+) -> tuple[float, float]:
+    """Return (extra_zoom_mult, tilt_deg) for upgraded single-layer scenes (4-frame damped spring settle + subtle tilt)."""
+    layout = str(scene.get("layout_archetype", ""))
+    if layout == "chapter_card_editorial" or str(scene.get("entry_reveal", "none")) == "ink_draw_reveal":
+        return 1.0, 0.0
+    t_cur = max(0.0, float(u) * max(0.01, float(dt)))
+    # 4-frame (~0.15s) damped spring settle at shot entry
+    settle_dur = 0.15
+    if t_cur < settle_dur:
+        s = t_cur / settle_dur
+        extra_zoom = 1.0 + 0.014 * math.exp(-5.0 * s) * math.cos(math.pi * 1.5 * s) * (1.0 - s)
+    else:
+        extra_zoom = 1.0
+    # Subtle perspective-tilt easing across shot
+    e = ease_in_out_cubic(max(0.0, min(1.0, float(u))))
+    sign = 1.0 if (abs(int(seed)) % 2 == 0) else -1.0
+    tilt_deg = 0.38 * math.sin(math.pi * e) * sign
+    return extra_zoom, tilt_deg
+
+
+def _draw_parchment_ink_motes(canvas, t_cur: float, seed: int, count: int = 9) -> None:
+    """Draw subtle drifting sepia parchment ink-motes so single-layer scenes feel alive."""
+    w = float(canvas.width)
+    h = float(canvas.height)
+    for i in range(count):
+        h_val = (abs(int(seed)) * 131 + i * 977) % 10000
+        x0 = ((h_val % 997) / 997.0) * w
+        y0 = (((h_val * 7) % 991) / 991.0) * h
+        vx = 7.0 + (i % 4) * 3.2
+        vy = -5.0 - (i % 3) * 2.5
+        px = (x0 + vx * t_cur + 12.0 * math.sin(0.55 * t_cur + i)) % w
+        py = (y0 + vy * t_cur + 8.0 * math.cos(0.45 * t_cur + i * 1.3)) % h
+        rad = 1.6 + (i % 3) * 0.65
+        alpha = 26 + (i % 4) * 5
+        canvas.draw_circle(px, py, rad, fill=(46, 38, 30, alpha))
+
+
 def compute_chunk_frame_plan(
     scene_n_frames: list[int],
     trans_between: list[tuple[str, int, int]],
@@ -319,11 +409,26 @@ def _download_drive_ref(
     return None
 
 
+def _prescale_bg_if_oversized(rgba: np.ndarray, target_w: int, target_h: int) -> np.ndarray:
+    """Pre-scale oversized background textures once during hydration to ceil(1.16x) target resolution."""
+    max_w = int(math.ceil(target_w * 1.16))
+    max_h = int(math.ceil(target_h * 1.16))
+    ih, iw = rgba.shape[:2]
+    if iw <= max_w and ih <= max_h:
+        return rgba
+    scale = min(max_w / float(iw), max_h / float(ih))
+    nw = max(2, int(round(iw * scale)))
+    nh = max(2, int(round(ih * scale)))
+    return cv2.resize(rgba, (nw, nh), interpolation=cv2.INTER_AREA)
+
+
 def _hydrate_chunk_assets(
     manifest: dict[str, Any],
     scenes: list[dict[str, Any]],
     work_dir: Path,
     storage: StorageBackend,
+    target_w: int = 1920,
+    target_h: int = 1080,
 ) -> tuple[dict[str, np.ndarray], LayeredAnchor3ARig | None, dict[str, np.ndarray], dict[str, np.ndarray]]:
     """Download and decode all drive:// scene images, props, parallax layers, and Host 3A sprites."""
     cache_dir = work_dir / "assets_cache"
@@ -331,16 +436,24 @@ def _hydrate_chunk_assets(
     rgba_cache: dict[str, np.ndarray] = {}
 
     refs_to_load: set[str] = set()
+    bg_refs: set[str] = set()
     needs_3a = False
     for sc in scenes:
         if sc.get("bg_image_ref"):
-            refs_to_load.add(str(sc["bg_image_ref"]))
+            ref_s = str(sc["bg_image_ref"])
+            refs_to_load.add(ref_s)
+            bg_refs.add(ref_s)
         for prop in sc.get("props", []):
             if prop.get("asset_ref"):
                 refs_to_load.add(str(prop["asset_ref"]))
         for layer in [*sc.get("parallax_layers", []), *sc.get("layers", [])]:
-            if layer.get("asset_ref"):
-                refs_to_load.add(str(layer["asset_ref"]))
+            l_ref = layer.get("image_ref") or layer.get("asset_ref")
+            if l_ref:
+                ref_s = str(l_ref)
+                refs_to_load.add(ref_s)
+                role = str(layer.get("role") or layer.get("depth_plane") or "").lower()
+                if role in ("bg", "distant") or float(layer.get("depth_z", 0.5)) <= 0.35:
+                    bg_refs.add(ref_s)
         for ch in sc.get("characters", []):
             if ch.get("rig_type") == "layered_anchor_3a" or ch.get("actor_id") == "host_3a":
                 needs_3a = True
@@ -350,7 +463,10 @@ def _hydrate_chunk_assets(
             continue
         local_p = _download_drive_ref(ref, cache_dir, storage)
         if local_p is not None:
-            rgba_cache[ref] = _decode_rgba_file(local_p)
+            decoded = _decode_rgba_file(local_p)
+            if ref in bg_refs:
+                decoded = _prescale_bg_if_oversized(decoded, target_w, target_h)
+            rgba_cache[ref] = decoded
 
     host_3a_sprites: dict[str, np.ndarray] = {}
     host_3a_shadows: dict[str, np.ndarray] = {}
@@ -552,14 +668,88 @@ def _render_scene_frame(
 
     bg_ref = scene.get("bg_image_ref")
     has_bg_image = bool(bg_ref and str(bg_ref) in rgba_cache)
+    raw_parallax_layers = [
+        ly for ly in scene.get("parallax_layers", [])
+        if isinstance(ly, dict) and str(ly.get("image_ref") or ly.get("asset_ref") or "") in rgba_cache
+    ]
+    has_v5_parallax = any(("depth_z" in ly or "image_ref" in ly or "role" in ly) for ly in raw_parallax_layers)
+
+    # CPU Optimization: skip blitting paper_tex when an opaque full-bleed bg covers 100% of canvas
+    bg_is_opaque = False
+    if has_bg_image and layout != "chapter_card_editorial":
+        bg_arr = rgba_cache[str(bg_ref)]
+        if bg_arr.ndim == 3 and bg_arr.shape[2] == 4:
+            # Sample corners + center + stride for ultra-fast opacity check
+            bg_is_opaque = int(bg_arr[::16, ::16, 3].min()) >= 255
+
+    callout_z_order = str(
+        scene.get("callout_z_order")
+        or (callout.get("callout_z_order") if isinstance(callout, dict) else "")
+        or "above_all"
+    ).strip().lower()
+
+    def _draw_v5_parallax_layer(c, layer: dict[str, Any], l_idx: int) -> None:
+        ref = str(layer.get("image_ref") or layer.get("asset_ref") or "")
+        rgba = rgba_cache.get(ref)
+        if rgba is None:
+            return
+        role = str(layer.get("role") or layer.get("depth_plane") or "").lower()
+        default_z = {"bg": 0.25, "distant": 0.25, "mid": 0.60, "midground": 0.60, "subject": 0.95, "fg": 1.25, "foreground": 1.25}.get(role, 0.65)
+        depth_z = float(layer.get("depth_z", default_z))
+        is_bg_layer = role in ("bg", "distant") or (l_idx == 0 and depth_z <= 0.35)
+        motion_preset = str(layer.get("motion_preset") or "none")
+        dx, dy, lz, ang = compute_parallax_layer_transform(
+            cam, depth_z, motion_preset, t_cur, float(c.width), float(c.height), is_bg=is_bg_layer, seed=seed + l_idx * 19
+        )
+        alpha_val = float(layer.get("opacity", layer.get("alpha", 1.0)))
+        user_scale = float(layer.get("scale", 1.0))
+        x_norm = float(layer.get("x_norm", 0.5))
+        y_norm = float(layer.get("y_norm", 0.5))
+
+        c.save()
+        if is_bg_layer:
+            c.translate(c.width * 0.5 + dx, c.height * 0.5 + dy)
+            c.scale(lz * user_scale, lz * user_scale)
+            if abs(ang) > 1e-3:
+                c.rotate(ang)
+            c.translate(-c.width * 0.5, -c.height * 0.5)
+            c.draw_image_rgba(rgba, 0.0, 0.0, float(c.width), float(c.height), alpha=alpha_val)
+        else:
+            # Full-frame RGBA cutout or positioned layer with depth-scaled parallax displacement
+            ih, iw = rgba.shape[:2]
+            fit_scale = min(float(c.width) / max(1.0, float(iw)), float(c.height) / max(1.0, float(ih)))
+            draw_w = iw * fit_scale * user_scale * lz
+            draw_h = ih * fit_scale * user_scale * lz
+            cx = x_norm * c.width + dx
+            cy = y_norm * c.height + dy
+            c.translate(cx, cy)
+            if abs(ang) > 1e-3:
+                c.rotate(ang)
+            c.draw_image_rgba(rgba, -draw_w * 0.5, -draw_h * 0.5, draw_w, draw_h, alpha=alpha_val)
+        c.restore()
 
     def draw_bg(c, _u: float) -> None:
+        if bg_is_opaque:
+            return
         c.draw_image_rgba(paper_tex, 0.0, 0.0, float(c.width), float(c.height))
 
     def draw_wash(c, _u: float) -> None:
         if has_bg_image:
-            # Clean-Canvas Rule: full-bleed Nano Banana 3 illustration with zero procedural boxes over it.
-            c.draw_image_rgba(rgba_cache[str(bg_ref)], 0.0, 0.0, float(c.width), float(c.height), alpha=1.0)
+            # Clean-Canvas Rule: full-bleed Nano Banana 3 illustration with upgraded single-layer spring settle & tilt.
+            extra_z, tilt_deg = _single_layer_entry_spring_and_tilt(u, dt, scene, seed)
+            if abs(extra_z - 1.0) > 1e-4 or abs(tilt_deg) > 1e-3:
+                c.save()
+                c.translate(c.width * 0.5, c.height * 0.5)
+                if abs(tilt_deg) > 1e-3:
+                    c.rotate(tilt_deg)
+                c.scale(extra_z * 1.02, extra_z * 1.02)
+                c.translate(-c.width * 0.5, -c.height * 0.5)
+                c.draw_image_rgba(rgba_cache[str(bg_ref)], 0.0, 0.0, float(c.width), float(c.height), alpha=1.0)
+                c.restore()
+            else:
+                c.draw_image_rgba(rgba_cache[str(bg_ref)], 0.0, 0.0, float(c.width), float(c.height), alpha=1.0)
+            if not has_v5_parallax and str(scene.get("entry_reveal", "none")) != "ink_draw_reveal":
+                _draw_parchment_ink_motes(c, t_cur, seed)
         else:
             if layout == "split_screen_comparison":
                 c.draw_rect(c.width * 0.5, 0.0, c.width * 0.5, float(c.height), fill=PAPER_WARM_WASH)
@@ -689,7 +879,10 @@ def _render_scene_frame(
                     slide_y += 22.0 * (1.0 - p_out)
 
                 cx = anchor_xy[0] * c.width
-                # Subtle breathing bob so Host 3A feels alive without distorting his face
+                # Natural breathing scale (+-0.8%), gentle micro-sway, and subtle bob
+                breath_scale = 1.0 + 0.008 * math.sin(2.0 * math.pi * 0.28 * t_cur + c_idx * 0.7)
+                sway_deg = 0.85 * math.sin(2.0 * math.pi * 0.22 * t_cur + c_idx * 1.1)
+                eff_scale = scale * breath_scale
                 bob_px = 3.5 * math.sin(2.0 * math.pi * 0.36 * t_cur + c_idx * 0.7)
                 cy = anchor_xy[1] * c.height + bob_px + slide_y
 
@@ -699,15 +892,15 @@ def _render_scene_frame(
                     prev_img = sprites_map[prev_key]
                     prev_sh = shadows_map.get(prev_key)
                     if prev_sh is not None:
-                        _draw_rgba_centered(c, prev_sh, cx + 8.0, cy + 12.0, scale=scale, alpha=(1.0 - blend) * alpha_io)
+                        _draw_rgba_centered(c, prev_sh, cx + 8.0, cy + 12.0, scale=eff_scale, angle_deg=sway_deg, alpha=(1.0 - blend) * alpha_io)
                     if curr_sh is not None:
-                        _draw_rgba_centered(c, curr_sh, cx + 8.0, cy + 12.0, scale=scale, alpha=blend * alpha_io)
-                    _draw_rgba_centered(c, prev_img, cx, cy, scale=scale, alpha=(1.0 - blend) * alpha_io)
-                    _draw_rgba_centered(c, curr_img, cx, cy, scale=scale, alpha=blend * alpha_io)
+                        _draw_rgba_centered(c, curr_sh, cx + 8.0, cy + 12.0, scale=eff_scale, angle_deg=sway_deg, alpha=blend * alpha_io)
+                    _draw_rgba_centered(c, prev_img, cx, cy, scale=eff_scale, angle_deg=sway_deg, alpha=(1.0 - blend) * alpha_io)
+                    _draw_rgba_centered(c, curr_img, cx, cy, scale=eff_scale, angle_deg=sway_deg, alpha=blend * alpha_io)
                 else:
                     if curr_sh is not None:
-                        _draw_rgba_centered(c, curr_sh, cx + 8.0, cy + 12.0, scale=scale, alpha=alpha_io)
-                    _draw_rgba_centered(c, curr_img, cx, cy, scale=scale, alpha=alpha_io)
+                        _draw_rgba_centered(c, curr_sh, cx + 8.0, cy + 12.0, scale=eff_scale, angle_deg=sway_deg, alpha=alpha_io)
+                    _draw_rgba_centered(c, curr_img, cx, cy, scale=eff_scale, angle_deg=sway_deg, alpha=alpha_io)
             elif rig_type == "layered_anchor_3a" and host_3a_rig is not None:
                 emotion, intensity, pose = _active_expression(ch, t_cur)
                 params = resolve_look(emotion, intensity=intensity)
@@ -795,6 +988,46 @@ def _render_scene_frame(
         c.draw_line(rx + 16.0, ry + rh - 8.0, rx + rw - 16.0, ry + rh - 8.0, stroke=CRIMSON_INK, stroke_width=3.0)
         c.draw_text(label, rx + (rw - text_w) * 0.5, ry + 45.0, size=font_size, color=INK_DARK, serif=True)
 
+    if has_v5_parallax:
+        # Check if first bg parallax layer is fully opaque so we can skip paper_tex blit
+        first_ly = raw_parallax_layers[0]
+        first_ref = str(first_ly.get("image_ref") or first_ly.get("asset_ref") or "")
+        first_arr = rgba_cache.get(first_ref)
+        first_opaque = bool(
+            first_arr is not None
+            and first_arr.ndim == 3
+            and first_arr.shape[2] == 4
+            and int(first_arr[::16, ::16, 3].min()) >= 255
+            and float(first_ly.get("opacity", first_ly.get("alpha", 1.0))) >= 0.999
+        )
+        if not first_opaque:
+            canvas.draw_image_rgba(paper_tex, 0.0, 0.0, float(canvas.width), float(canvas.height))
+
+        if callout_z_order == "behind_foreground":
+            # Split into back/mid layers (drawn behind callout) and subject/fg cutouts (drawn in front of callout)
+            back_layers: list[tuple[int, dict[str, Any]]] = []
+            front_layers: list[tuple[int, dict[str, Any]]] = []
+            for l_idx, ly in enumerate(raw_parallax_layers):
+                role = str(ly.get("role") or ly.get("depth_plane") or "").lower()
+                dz = float(ly.get("depth_z", 0.5))
+                if role in ("subject", "fg", "foreground") or (role not in ("bg", "mid", "distant") and dz >= 0.85):
+                    front_layers.append((l_idx, ly))
+                else:
+                    back_layers.append((l_idx, ly))
+            for l_idx, ly in back_layers:
+                _draw_v5_parallax_layer(canvas, ly, l_idx)
+            # Editorial callout sandwiched behind foreground RGBA cutouts
+            draw_typo(canvas, u)
+            for l_idx, ly in front_layers:
+                _draw_v5_parallax_layer(canvas, ly, l_idx)
+            draw_hero(canvas, u)
+        else:
+            for l_idx, ly in enumerate(raw_parallax_layers):
+                _draw_v5_parallax_layer(canvas, ly, l_idx)
+            draw_hero(canvas, u)
+            draw_typo(canvas, u)
+        return
+
     planes = [
         ParallaxPlane("bg_paper", draw_bg),
         ParallaxPlane("distant_wash", draw_wash),
@@ -859,7 +1092,7 @@ def render_chunk_from_manifest(
     work_dir = Path(work_dir)
     _t0 = time.perf_counter()
     rgba_cache, host_3a_rig, host_3a_sprites, host_3a_shadows = _hydrate_chunk_assets(
-        manifest, chunk["scenes"], work_dir, storage
+        manifest, chunk["scenes"], work_dir, storage, target_w=w, target_h=h
     )
     t_asset_hydrate_s += time.perf_counter() - _t0
 
@@ -896,6 +1129,7 @@ def render_chunk_from_manifest(
                 "fade_to_paper",
                 "parchment_dip",
                 "cross_dissolve",
+                "foreground_wipe",
             )
         ):
             max_tf = min(scene_n_frames[sc_idx] // 3, scene_n_frames[sc_idx + 1] // 3)
@@ -1002,6 +1236,9 @@ def render_chunk_from_manifest(
                         comp = zoom_through(fa, fb, tu)
                     elif in_type in ("page_turn", "page_curl"):
                         comp = page_curl(fa, fb, tu)
+                    elif in_type == "foreground_wipe":
+                        fg_dir = "left" if (scene_seed % 2 == 0) else "right"
+                        comp = foreground_wipe(fa, fb, tu, direction=fg_dir, seed=scene_seed)
                     elif in_type == "cross_dissolve":
                         comp = cv2.addWeighted(fa, 1.0 - tu, fb, tu, 0.0)
                     else:
