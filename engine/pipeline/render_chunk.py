@@ -51,6 +51,7 @@ from engine.transitions.effects import (
     ease_in_out_cubic,
     page_curl,
     parchment_dip,
+    select_whip_pan_direction,
     watercolor_brush_wipe,
     whip_pan,
     zoom_through,
@@ -177,11 +178,24 @@ def _eval_cinematic_camera(
     width: float,
     height: float,
 ) -> tuple[float, float, float]:
-    """Evaluate smooth documentary camera choreography (1.00->1.12 push-in, 1.12->1.00 pull-out, 9% pan)."""
+    """Evaluate smooth documentary camera choreography (stationary during ink_draw_reveal to prevent ghosting)."""
     layout = str(scene.get("layout_archetype", ""))
-    e = ease_in_out_cubic(u)
+    u_eff = max(0.0, min(1.0, float(u)))
+    dt_f = max(0.01, float(dt))
+
+    # Hold camera stationary during ink_draw_reveal (0.0s .. reveal_dur_s) so sketched ink lines align 1:1 with bloom
+    if str(scene.get("entry_reveal", "none")) == "ink_draw_reveal":
+        reveal_dur_s = max(0.0, float(scene.get("entry_reveal_duration_s", 0.85)))
+        if dt_f > reveal_dur_s + 0.05:
+            t_cur_raw = u_eff * dt_f
+            if t_cur_raw <= reveal_dur_s + 1e-6:
+                u_eff = 0.0
+            else:
+                u_eff = (t_cur_raw - reveal_dur_s) / (dt_f - reveal_dur_s)
+
+    e = ease_in_out_cubic(u_eff)
     if layout == "chapter_card_editorial":
-        return 1.00 + 0.02 * e, 0.0, 0.0
+        return 1.00 + 0.06 * e, 0.0, -6.0 * (e - 0.5)
 
     preset = str(scene.get("camera_preset") or "").strip()
     if preset not in CAMERA_PRESETS:
@@ -197,8 +211,8 @@ def _eval_cinematic_camera(
         return 1.12, (-0.045 + 0.090 * e) * width, (0.012 - 0.024 * e) * height
 
     # emphasis_punch_in: smooth 0.45 s eased punch at punch_at_s, then gentle drift
-    t_cur = max(0.0, min(dt, u * dt))
-    punch_at = float(scene.get("punch_at_s", dt * 0.42))
+    t_cur = max(0.0, min(dt_f, u_eff * dt_f))
+    punch_at = float(scene.get("punch_at_s", dt_f * 0.42))
     punch_dur = 0.45
     if t_cur < punch_at:
         p = ease_in_out_cubic(t_cur / max(0.1, punch_at))
@@ -207,10 +221,49 @@ def _eval_cinematic_camera(
         p = ease_in_out_cubic((t_cur - punch_at) / punch_dur)
         zoom = 1.03 + 0.11 * p
     else:
-        rem = max(0.1, dt - (punch_at + punch_dur))
+        rem = max(0.1, dt_f - (punch_at + punch_dur))
         p = ease_in_out_cubic((t_cur - (punch_at + punch_dur)) / rem)
         zoom = 1.14 + 0.02 * p
     return zoom, 0.0, -8.0 * (e - 0.5)
+
+
+def compute_chunk_frame_plan(
+    scene_n_frames: list[int],
+    trans_between: list[tuple[str, int, int]],
+) -> list[dict[str, Any]]:
+    """Compute strictly monotonic, non-repeating per-scene frame slices locked to sum(scene_n_frames).
+
+    For each scene i:
+      - incoming transition blends prev_tail_bgr[0..in_tf-1] with Scene i source frames [0 .. in_tf-1]
+      - body emits Scene i source frames [in_tf .. src_n - out_tf - 1]
+      - outgoing tail buffers Scene i source frames [src_n - out_tf .. src_n - 1]
+    With src_n[i] = N[i] + in_half[i] + (out_tf[i] - out_half[i]), total emitted frames across
+    the chunk telescope to sum(scene_n_frames) with zero frame drift and zero backward jumps.
+    """
+    n_scenes = len(scene_n_frames)
+    plan: list[dict[str, Any]] = []
+    for sc_idx, n_frames in enumerate(scene_n_frames):
+        in_type, in_tf, in_half = trans_between[sc_idx - 1] if sc_idx > 0 else ("hard_cut", 0, 0)
+        out_type, out_tf, out_half = trans_between[sc_idx] if sc_idx < n_scenes - 1 else ("hard_cut", 0, 0)
+        src_n = max(1, n_frames + in_half + (out_tf - out_half))
+        start_body_f = in_tf
+        end_body_f = max(start_body_f, src_n - out_tf)
+        tail_start_f = end_body_f
+        plan.append(
+            {
+                "scene_index": sc_idx,
+                "nominal_n_frames": n_frames,
+                "src_n_frames": src_n,
+                "in_type": in_type,
+                "in_tf": in_tf,
+                "out_type": out_type,
+                "out_tf": out_tf,
+                "start_body_f": start_body_f,
+                "end_body_f": end_body_f,
+                "tail_start_f": tail_start_f,
+            }
+        )
+    return plan
 
 
 def _decode_rgba_file(path: Path) -> np.ndarray:
@@ -671,9 +724,13 @@ def _render_scene_frame(
                     acting_mode=acting_mode,  # type: ignore[arg-type]
                 )
 
+        has_camera_preset = bool(str(scene.get("camera_preset") or "").strip())
         for eff in scene.get("effects", []):
             eid = str(eff["effect_id"])
             if eid not in registry.list_ids():
+                continue
+            # Do not let legacy fx_cam_ken_burns_drift mutate camera mid-frame when camera_preset is active
+            if has_camera_preset and eid == "fx_cam_ken_burns_drift":
                 continue
             # Clean-Canvas Rule: forbid shape-drawing plugins over illustrated scenes
             if has_bg_image and eid not in ALLOWED_ILLUSTRATED_EFFECTS:
@@ -885,6 +942,7 @@ def render_chunk_from_manifest(
         t_frame_convert_copy_s += time.perf_counter() - _tc
         return out_bytes
 
+    frame_plan = compute_chunk_frame_plan(scene_n_frames, trans_between)
     local_chunk = work_dir / "chunks" / f"chunk_{chunk_index:04d}_{chunk['chunk_hash']}.mp4"
     frames_written = 0
     prev_tail_bgr: list[np.ndarray] = []
@@ -895,29 +953,29 @@ def render_chunk_from_manifest(
     try:
         for sc_idx, sc in enumerate(scenes_list):
             dur_s = float(sc["duration_s"])
-            n_frames = scene_n_frames[sc_idx]
+            fp = frame_plan[sc_idx]
+            src_n = int(fp["src_n_frames"])
+            in_type, in_tf = str(fp["in_type"]), int(fp["in_tf"])
+            out_tf = int(fp["out_tf"])
+            start_body_f = int(fp["start_body_f"])
+            end_body_f = int(fp["end_body_f"])
+            tail_start_f = int(fp["tail_start_f"])
             scene_seed = base_seed + chunk_index * 1000 + sc_idx
 
-            in_type, in_tf, in_half = trans_between[sc_idx - 1] if sc_idx > 0 else ("hard_cut", 0, 0)
-            out_type, out_tf, out_half = trans_between[sc_idx] if sc_idx < n_scenes - 1 else ("hard_cut", 0, 0)
-
-            start_body_f = in_tf - in_half if in_tf > 0 else 0
-            end_body_f = n_frames - out_half if out_tf > 0 else n_frames
-
-            # Optional shot-entry ink_draw_reveal state
+            # Optional shot-entry ink_draw_reveal state (camera held stationary for 0..reveal_dur_s)
             reveal_state: InkDrawRevealState | None = None
             reveal_frames = 0
             if str(sc.get("entry_reveal", "none")) == "ink_draw_reveal":
                 reveal_dur_s = float(sc.get("entry_reveal_duration_s", 0.85))
-                reveal_frames = min(n_frames // 2, max(2, int(round(reveal_dur_s * fps))))
-                first_bgr = _render_frame_bgr(sc, 0, n_frames, scene_seed)
+                reveal_frames = min(src_n // 2, max(2, int(math.floor(reveal_dur_s * fps))))
+                first_bgr = _render_frame_bgr(sc, 0, src_n, scene_seed)
                 _ti = time.perf_counter()
                 reveal_state = InkDrawRevealState.prepare(
                     first_bgr, duration_s=reveal_dur_s, seed=scene_seed, paper_bgr=paper_bgr
                 )
                 t_ink_reveal_s += time.perf_counter() - _ti
 
-            # 1. Incoming transition from previous scene
+            # 1. Incoming transition from previous scene (Scene B source frames [0 .. in_tf - 1])
             if in_tf > 0 and len(prev_tail_bgr) == in_tf:
                 _tt = time.perf_counter()
                 brush_field = (
@@ -929,7 +987,7 @@ def render_chunk_from_manifest(
                 for ti in range(in_tf):
                     tu = (ti + 1) / float(in_tf)
                     fa = prev_tail_bgr[ti]
-                    fb = _render_frame_bgr(sc, ti, n_frames, scene_seed)
+                    fb = _render_frame_bgr(sc, ti, src_n, scene_seed)
                     if reveal_state is not None and ti < reveal_frames:
                         _ti = time.perf_counter()
                         reveal_state.target_f = fb.astype(np.float32)
@@ -939,7 +997,7 @@ def render_chunk_from_manifest(
                     if in_type in ("watercolor_brush_wipe", "ink_wipe"):
                         comp = watercolor_brush_wipe(fa, fb, tu, seed=scene_seed, brush_field=brush_field)
                     elif in_type == "whip_pan":
-                        comp = whip_pan(fa, fb, tu, direction="left")
+                        comp = whip_pan(fa, fb, tu, direction=select_whip_pan_direction(scene_seed))
                     elif in_type == "zoom_through":
                         comp = zoom_through(fa, fb, tu)
                     elif in_type in ("page_turn", "page_curl"):
@@ -956,10 +1014,10 @@ def render_chunk_from_manifest(
                     frames_written += 1
                 prev_tail_bgr = []
 
-            # 2. Main body frames of current scene
+            # 2. Main body frames of current scene ([in_tf .. src_n - out_tf - 1])
             for f in range(start_body_f, end_body_f):
                 if reveal_state is not None and f < reveal_frames:
-                    cur_bgr = _render_frame_bgr(sc, f, n_frames, scene_seed)
+                    cur_bgr = _render_frame_bgr(sc, f, src_n, scene_seed)
                     _ti = time.perf_counter()
                     reveal_state.target_f = cur_bgr.astype(np.float32)
                     comp = reveal_state.render_at_time((f + 1) / float(fps))
@@ -969,7 +1027,7 @@ def render_chunk_from_manifest(
                     pipe.write_frame(raw_frame)
                     t_pipe_write_s += time.perf_counter() - _tp
                 else:
-                    u = f / float(max(1, n_frames - 1)) if n_frames > 1 else 0.0
+                    u = f / float(max(1, src_n - 1)) if src_n > 1 else 0.0
                     _ts = time.perf_counter()
                     _render_scene_frame(
                         canvas,
@@ -994,13 +1052,12 @@ def render_chunk_from_manifest(
                     t_pipe_write_s += time.perf_counter() - _tp
                 frames_written += 1
 
-            # 3. Buffer tail frames if outgoing transition into next scene
+            # 3. Buffer tail frames ([src_n - out_tf .. src_n - 1]) for outgoing transition
             if out_tf > 0:
                 prev_tail_bgr = []
-                tail_start = max(0, n_frames - out_tf)
                 for tf_i in range(out_tf):
-                    f_src = min(n_frames - 1, tail_start + tf_i)
-                    prev_tail_bgr.append(_render_frame_bgr(sc, f_src, n_frames, scene_seed))
+                    f_src = min(src_n - 1, tail_start_f + tf_i)
+                    prev_tail_bgr.append(_render_frame_bgr(sc, f_src, src_n, scene_seed))
     except BaseException:
         _pipe_exc = sys.exc_info()
         raise

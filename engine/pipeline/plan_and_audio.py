@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import hashlib
 import json
+import re
 import wave
 from dataclasses import asdict
 from pathlib import Path
@@ -89,6 +91,82 @@ def _stretch_scene_effects(sc: dict[str, Any], old_dur_s: float, new_dur_s: floa
     sc["effects"] = updated_effects
 
 
+def _norm_token(word: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", word.lower())
+
+
+def align_script_words_to_whisper_timings(
+    script_words: Sequence[str],
+    whisper_timings: Sequence[WordTiming],
+) -> list[WordTiming]:
+    """Map authoritative job-spec script words onto Whisper word timestamps via SequenceMatcher.
+
+    Eliminates raw Whisper mishearings (e.g. 'pedo tube', 'Not by not') while preserving
+    accurate per-word timing spans for SRT captions and scene boundary slicing.
+    """
+    if not script_words:
+        return list(whisper_timings)
+    if not whisper_timings:
+        return [
+            WordTiming(id=f"w_{i}", word=w, start_s=round(i * 0.35, 4), end_s=round((i + 0.9) * 0.35, 4))
+            for i, w in enumerate(script_words)
+        ]
+
+    norm_script = [_norm_token(w) for w in script_words]
+    norm_whisper = [_norm_token(wt.word) for wt in whisper_timings]
+
+    matcher = difflib.SequenceMatcher(None, norm_script, norm_whisper, autojunk=False)
+    mapped: list[tuple[float, float] | None] = [None] * len(script_words)
+
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            for offset in range(i2 - i1):
+                wt = whisper_timings[j1 + offset]
+                mapped[i1 + offset] = (float(wt.start_s), max(float(wt.start_s) + 0.02, float(wt.end_s)))
+        elif tag == "replace":
+            n_s = i2 - i1
+            t0 = float(whisper_timings[j1].start_s)
+            t1 = max(t0 + 0.04 * n_s, float(whisper_timings[j2 - 1].end_s))
+            step = (t1 - t0) / float(n_s)
+            for k in range(n_s):
+                s_k = t0 + k * step
+                e_k = max(s_k + 0.02, t0 + (k + 0.95) * step)
+                mapped[i1 + k] = (s_k, e_k)
+        # 'insert' (extra Whisper words) are dropped; 'delete' (skipped script words) interpolated below.
+
+    total_end = max(float(whisper_timings[-1].end_s), 0.1)
+    idx = 0
+    n_total = len(script_words)
+    while idx < n_total:
+        if mapped[idx] is not None:
+            idx += 1
+            continue
+        run_start = idx
+        while idx < n_total and mapped[idx] is None:
+            idx += 1
+        run_end = idx
+        run_len = run_end - run_start
+        t_prev = mapped[run_start - 1][1] if run_start > 0 and mapped[run_start - 1] is not None else 0.0
+        t_next = mapped[run_end][0] if run_end < n_total and mapped[run_end] is not None else total_end
+        if t_next <= t_prev + 0.02 * run_len:
+            t_next = t_prev + 0.08 * run_len
+        step = (t_next - t_prev) / float(run_len)
+        for k in range(run_len):
+            s_k = t_prev + k * step
+            e_k = max(s_k + 0.02, t_prev + (k + 0.9) * step)
+            mapped[run_start + k] = (s_k, e_k)
+
+    out: list[WordTiming] = []
+    last_start = 0.0
+    for i, word in enumerate(script_words):
+        s_val, e_val = mapped[i] if mapped[i] is not None else (last_start, last_start + 0.1)
+        s_val = max(last_start, s_val)
+        e_val = max(s_val + 0.02, e_val)
+        out.append(WordTiming(id=f"w_{i}", word=word, start_s=round(s_val, 4), end_s=round(e_val, 4)))
+        last_start = s_val
+    return out
+
+
 def _align_gemini_charon_wav_to_scenes(
     wav_path: Path,
     scenes: list[dict[str, Any]],
@@ -111,10 +189,17 @@ def _align_gemini_charon_wav_to_scenes(
     except Exception as exc:
         raise RuntimeError(f"ERR_TTS_FAILED: faster-whisper/Rhubarb alignment failed: {exc}") from exc
 
-    all_words = aligned.word_timings
+    raw_whisper_words = aligned.word_timings
     all_visemes = aligned.visemes
-    if not all_words:
+    if not raw_whisper_words:
         raise RuntimeError("ERR_TTS_FAILED: faster-whisper extracted zero spoken words from Charon WAV")
+
+    script_tokens = [
+        tok
+        for sc in scenes
+        for tok in str((sc.get("narration") or {}).get("text") or "").split()
+    ]
+    all_words = align_script_words_to_whisper_timings(script_tokens, raw_whisper_words)
 
     # Partition aligned words sequentially across scenes by each scene's script word ratio
     script_counts = [max(1, len(str((sc.get("narration") or {}).get("text") or "").split())) for sc in scenes]
@@ -140,6 +225,26 @@ def _align_gemini_charon_wav_to_scenes(
             target_d = max(1.8, min(2.15, cur_d))
             max_next = boundaries[idx + 2] - 0.8
             boundaries[idx + 1] = round(min(max_next, boundaries[idx] + target_d), 4)
+
+    # Target trailing editorial end-card (scenes[-1]) at 1.8-2.4s while keeping preceding scenes in [1.2s, 7.45s]
+    if len(scenes) >= 2 and scenes[-1].get("layout_archetype") == "chapter_card_editorial":
+        end_idx = len(scenes) - 1
+        target_end_d = min(2.4, max(1.8, float(scenes[-1].get("duration_s", 2.4))))
+        desired_b = boundaries[end_idx + 1] - target_end_d
+        prev_dur = desired_b - boundaries[end_idx - 1]
+        if 1.2 <= prev_dur <= 7.45:
+            boundaries[end_idx] = round(desired_b, 4)
+        elif prev_dur > 7.45 and len(scenes) >= 3:
+            overflow = prev_dur - 7.35
+            prev2_dur = boundaries[end_idx - 1] - boundaries[end_idx - 2]
+            headroom = max(0.0, 7.35 - prev2_dur)
+            shift_prev2 = min(overflow, headroom)
+            boundaries[end_idx - 1] = round(boundaries[end_idx - 1] + shift_prev2, 4)
+            boundaries[end_idx] = round(min(desired_b, boundaries[end_idx - 1] + 7.40), 4)
+        elif prev_dur > 7.45:
+            boundaries[end_idx] = round(min(desired_b, boundaries[end_idx - 1] + 7.40), 4)
+        elif prev_dur < 1.2:
+            boundaries[end_idx] = round(max(boundaries[end_idx - 1] + 1.2, desired_b), 4)
 
     for idx, sc in enumerate(scenes):
         s0, s1 = boundaries[idx], boundaries[idx + 1]
