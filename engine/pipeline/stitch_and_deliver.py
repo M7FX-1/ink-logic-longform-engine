@@ -61,7 +61,7 @@ def _select_proof_timestamps(manifest: dict[str, Any], video_duration_s: float) 
     def _mid(sc: dict[str, Any]) -> float:
         return max(0.2, min(max(0.5, video_duration_s - 0.5), float(sc.get("_start_s", 0.0)) + float(sc.get("duration_s", 4.0)) * 0.5))
 
-    hook_t = 2.0
+    hook_t = 1.0
     chapter_t = None
     ship_t = None
     cockpit_t = None
