@@ -17,6 +17,69 @@ from engine.storage import GoogleDriveStorageBackend, StorageBackend, build_stor
 from engine.transitions.compositor import stitch_with_transitions
 from engine.transitions.rules import TransitionRule
 
+_PROFILE_STAGE_KEYS: tuple[str, ...] = (
+    "asset_hydrate_s",
+    "skia_draw_s",
+    "frame_convert_copy_s",
+    "ink_reveal_s",
+    "transitions_s",
+    "pipe_write_s",
+    "ffmpeg_finalize_s",
+    "upload_s",
+)
+
+
+def _aggregate_chunk_profiling(chunk_profiles: list[dict[str, Any]]) -> dict[str, Any]:
+    """Aggregate per-chunk wall-clock profiling dicts into totals, % shares, and ms/frame."""
+    per_chunk: list[dict[str, Any]] = []
+    stage_totals: dict[str, float] = {k: 0.0 for k in _PROFILE_STAGE_KEYS}
+    total_chunk_s = 0.0
+    total_frames = 0
+
+    for entry in sorted(chunk_profiles, key=lambda item: int(item.get("chunk_index", 0))):
+        t = entry.get("timing") or {}
+        frames = int(t.get("frames_rendered", entry.get("frames_rendered", 0)) or 0)
+        chunk_total = float(t.get("total_chunk_s", 0.0) or 0.0)
+        row: dict[str, Any] = {
+            "chunk_index": int(entry.get("chunk_index", 0)),
+            "cache_hit": bool(entry.get("cache_hit", False)),
+            "frames_rendered": frames,
+            "total_chunk_s": round(chunk_total, 4),
+        }
+        for k in _PROFILE_STAGE_KEYS:
+            val = float(t.get(k, 0.0) or 0.0)
+            row[k] = round(val, 4)
+            stage_totals[k] += val
+        per_chunk.append(row)
+        total_chunk_s += chunk_total
+        total_frames += frames
+
+    accounted_s = sum(stage_totals.values())
+    unaccounted_s = max(0.0, total_chunk_s - accounted_s)
+
+    totals_s: dict[str, Any] = {k: round(stage_totals[k], 4) for k in _PROFILE_STAGE_KEYS}
+    totals_s["unaccounted_s"] = round(unaccounted_s, 4)
+    totals_s["total_chunk_s"] = round(total_chunk_s, 4)
+    totals_s["frames_rendered"] = total_frames
+
+    pct_of_total: dict[str, float] = {}
+    ms_per_frame: dict[str, float] = {}
+    for k in (*_PROFILE_STAGE_KEYS, "unaccounted_s"):
+        sec = stage_totals[k] if k in stage_totals else unaccounted_s
+        pct_of_total[k] = round((sec / total_chunk_s) * 100.0, 2) if total_chunk_s > 0.0 else 0.0
+        ms_per_frame[k] = round((sec * 1000.0) / total_frames, 3) if total_frames > 0 else 0.0
+    ms_per_frame["total_chunk_s"] = (
+        round((total_chunk_s * 1000.0) / total_frames, 3) if total_frames > 0 else 0.0
+    )
+
+    return {
+        "chunks_profiled": len(per_chunk),
+        "totals_s": totals_s,
+        "pct_of_total_chunk_wall": pct_of_total,
+        "ms_per_frame": ms_per_frame,
+        "per_chunk": per_chunk,
+    }
+
 
 def _mux_video_and_audio(video_path: Path, audio_path: Path, output_mp4: Path) -> Path:
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
@@ -173,6 +236,7 @@ def run_stitch_and_deliver(
     dl_dir.mkdir(parents=True, exist_ok=True)
 
     chunk_paths: list[Path] = []
+    chunk_profiles: list[dict[str, Any]] = []
     boundary_rules: list[TransitionRule] = []
     sample_times: list[float] = []
 
@@ -180,6 +244,16 @@ def run_stitch_and_deliver(
         local_p = dl_dir / f"chunk_{ch['chunk_index']:04d}.mp4"
         storage.download(str(ch["remote_key"]), local_p)
         chunk_paths.append(local_p)
+        profile_key = f"{ch['remote_key']}.profile.json"
+        if storage.exists(profile_key):
+            profile_p = dl_dir / f"chunk_{ch['chunk_index']:04d}.profile.json"
+            try:
+                storage.download(profile_key, profile_p)
+                chunk_profiles.append(json.loads(profile_p.read_text(encoding="utf-8")))
+            except Exception:
+                pass
+            finally:
+                profile_p.unlink(missing_ok=True)
         for sc in ch["scenes"]:
             sample_times.append(float(sc["_start_s"]) + float(sc["duration_s"]) * 0.5)
         b = ch.get("boundary_transition_out", {})
@@ -296,6 +370,7 @@ def run_stitch_and_deliver(
             "callout_3a_overlap_count": post_gate.callout_3a_overlap_count,
             "hard_cut_pct": post_gate.hard_cut_pct,
             "transition_mix": post_gate.transition_mix,
+            "profiling": _aggregate_chunk_profiling(chunk_profiles),
         },
         "post_render_quality_gate": {
             "passed": post_gate.passed,

@@ -7,6 +7,8 @@ from dataclasses import replace
 import json
 import math
 from pathlib import Path
+import sys
+import time
 from typing import Any
 
 import cv2
@@ -761,6 +763,7 @@ def render_chunk_from_manifest(
     if chunk is None:
         raise KeyError(f"Chunk index {chunk_index} not found in manifest")
 
+    chunk_t0 = time.perf_counter()
     remote_key = str(chunk["remote_key"])
     if storage.exists(remote_key):
         return {
@@ -768,7 +771,28 @@ def render_chunk_from_manifest(
             "remote_key": remote_key,
             "cache_hit": True,
             "frames_rendered": 0,
+            "timing": {
+                "asset_hydrate_s": 0.0,
+                "skia_draw_s": 0.0,
+                "frame_convert_copy_s": 0.0,
+                "ink_reveal_s": 0.0,
+                "transitions_s": 0.0,
+                "pipe_write_s": 0.0,
+                "ffmpeg_finalize_s": 0.0,
+                "upload_s": 0.0,
+                "total_chunk_s": round(time.perf_counter() - chunk_t0, 4),
+                "frames_rendered": 0,
+            },
         }
+
+    t_asset_hydrate_s = 0.0
+    t_skia_draw_s = 0.0
+    t_frame_convert_copy_s = 0.0
+    t_ink_reveal_s = 0.0
+    t_transitions_s = 0.0
+    t_pipe_write_s = 0.0
+    t_ffmpeg_finalize_s = 0.0
+    t_upload_s = 0.0
 
     meta = manifest["episode_meta"]
     w, h = int(meta["target_resolution"][0]), int(meta["target_resolution"][1])
@@ -776,9 +800,11 @@ def render_chunk_from_manifest(
     base_seed = int(meta["seed"])
 
     work_dir = Path(work_dir)
+    _t0 = time.perf_counter()
     rgba_cache, host_3a_rig, host_3a_sprites, host_3a_shadows = _hydrate_chunk_assets(
         manifest, chunk["scenes"], work_dir, storage
     )
+    t_asset_hydrate_s += time.perf_counter() - _t0
 
     registry = (EffectRegistry(plugins_dir) if plugins_dir else EffectRegistry()).discover()
     canvas = create_canvas(w, h, backend=backend)  # type: ignore[arg-type]
@@ -825,7 +851,9 @@ def render_chunk_from_manifest(
             trans_between.append(("hard_cut", 0, 0))
 
     def _render_frame_bgr(sc_obj: dict[str, Any], f_idx: int, total_f: int, s_seed: int) -> np.ndarray:
+        nonlocal t_skia_draw_s, t_frame_convert_copy_s
         u_val = f_idx / float(max(1, total_f - 1)) if total_f > 1 else 0.0
+        _ts = time.perf_counter()
         _render_scene_frame(
             canvas,
             sc_obj,
@@ -840,20 +868,31 @@ def render_chunk_from_manifest(
             host_3a_sprites=host_3a_sprites,
             host_3a_shadows=host_3a_shadows,
         )
+        t_skia_draw_s += time.perf_counter() - _ts
+        _tc = time.perf_counter()
         rgba_arr = canvas.to_numpy_rgba()
-        return cv2.cvtColor(rgba_arr, cv2.COLOR_RGBA2BGR)
+        bgr = cv2.cvtColor(rgba_arr, cv2.COLOR_RGBA2BGR)
+        t_frame_convert_copy_s += time.perf_counter() - _tc
+        return bgr
 
     def _bgr_to_rgba_bytes(bgr: np.ndarray) -> bytes:
+        nonlocal t_frame_convert_copy_s
+        _tc = time.perf_counter()
         rgba_out = np.empty((h, w, 4), dtype=np.uint8)
         rgba_out[:, :, :3] = bgr[:, :, ::-1]
         rgba_out[:, :, 3] = 255
-        return rgba_out.tobytes()
+        out_bytes = rgba_out.tobytes()
+        t_frame_convert_copy_s += time.perf_counter() - _tc
+        return out_bytes
 
     local_chunk = work_dir / "chunks" / f"chunk_{chunk_index:04d}_{chunk['chunk_hash']}.mp4"
     frames_written = 0
     prev_tail_bgr: list[np.ndarray] = []
 
-    with FFmpegVideoPipe(local_chunk, width=w, height=h, fps=fps) as pipe:
+    pipe = FFmpegVideoPipe(local_chunk, width=w, height=h, fps=fps)
+    pipe.__enter__()
+    _pipe_exc: tuple[Any, Any, Any] = (None, None, None)
+    try:
         for sc_idx, sc in enumerate(scenes_list):
             dur_s = float(sc["duration_s"])
             n_frames = scene_n_frames[sc_idx]
@@ -872,24 +911,31 @@ def render_chunk_from_manifest(
                 reveal_dur_s = float(sc.get("entry_reveal_duration_s", 0.85))
                 reveal_frames = min(n_frames // 2, max(2, int(round(reveal_dur_s * fps))))
                 first_bgr = _render_frame_bgr(sc, 0, n_frames, scene_seed)
+                _ti = time.perf_counter()
                 reveal_state = InkDrawRevealState.prepare(
                     first_bgr, duration_s=reveal_dur_s, seed=scene_seed, paper_bgr=paper_bgr
                 )
+                t_ink_reveal_s += time.perf_counter() - _ti
 
             # 1. Incoming transition from previous scene
             if in_tf > 0 and len(prev_tail_bgr) == in_tf:
+                _tt = time.perf_counter()
                 brush_field = (
                     build_watercolor_brush_field(h, w, seed=scene_seed)
                     if in_type in ("watercolor_brush_wipe", "ink_wipe")
                     else None
                 )
+                t_transitions_s += time.perf_counter() - _tt
                 for ti in range(in_tf):
                     tu = (ti + 1) / float(in_tf)
                     fa = prev_tail_bgr[ti]
                     fb = _render_frame_bgr(sc, ti, n_frames, scene_seed)
                     if reveal_state is not None and ti < reveal_frames:
+                        _ti = time.perf_counter()
                         reveal_state.target_f = fb.astype(np.float32)
                         fb = reveal_state.render_at_time(((ti + 1) / float(fps)))
+                        t_ink_reveal_s += time.perf_counter() - _ti
+                    _tt = time.perf_counter()
                     if in_type in ("watercolor_brush_wipe", "ink_wipe"):
                         comp = watercolor_brush_wipe(fa, fb, tu, seed=scene_seed, brush_field=brush_field)
                     elif in_type == "whip_pan":
@@ -902,7 +948,11 @@ def render_chunk_from_manifest(
                         comp = cv2.addWeighted(fa, 1.0 - tu, fb, tu, 0.0)
                     else:
                         comp = parchment_dip(fa, fb, tu, mode="parchment")
-                    pipe.write_frame(_bgr_to_rgba_bytes(comp))
+                    t_transitions_s += time.perf_counter() - _tt
+                    raw_frame = _bgr_to_rgba_bytes(comp)
+                    _tp = time.perf_counter()
+                    pipe.write_frame(raw_frame)
+                    t_pipe_write_s += time.perf_counter() - _tp
                     frames_written += 1
                 prev_tail_bgr = []
 
@@ -910,11 +960,17 @@ def render_chunk_from_manifest(
             for f in range(start_body_f, end_body_f):
                 if reveal_state is not None and f < reveal_frames:
                     cur_bgr = _render_frame_bgr(sc, f, n_frames, scene_seed)
+                    _ti = time.perf_counter()
                     reveal_state.target_f = cur_bgr.astype(np.float32)
                     comp = reveal_state.render_at_time((f + 1) / float(fps))
-                    pipe.write_frame(_bgr_to_rgba_bytes(comp))
+                    t_ink_reveal_s += time.perf_counter() - _ti
+                    raw_frame = _bgr_to_rgba_bytes(comp)
+                    _tp = time.perf_counter()
+                    pipe.write_frame(raw_frame)
+                    t_pipe_write_s += time.perf_counter() - _tp
                 else:
                     u = f / float(max(1, n_frames - 1)) if n_frames > 1 else 0.0
+                    _ts = time.perf_counter()
                     _render_scene_frame(
                         canvas,
                         sc,
@@ -929,7 +985,13 @@ def render_chunk_from_manifest(
                         host_3a_sprites=host_3a_sprites,
                         host_3a_shadows=host_3a_shadows,
                     )
-                    pipe.write_frame(canvas.to_raw_rgba_bytes())
+                    t_skia_draw_s += time.perf_counter() - _ts
+                    _tc = time.perf_counter()
+                    raw_frame = canvas.to_raw_rgba_bytes()
+                    t_frame_convert_copy_s += time.perf_counter() - _tc
+                    _tp = time.perf_counter()
+                    pipe.write_frame(raw_frame)
+                    t_pipe_write_s += time.perf_counter() - _tp
                 frames_written += 1
 
             # 3. Buffer tail frames if outgoing transition into next scene
@@ -939,15 +1001,47 @@ def render_chunk_from_manifest(
                 for tf_i in range(out_tf):
                     f_src = min(n_frames - 1, tail_start + tf_i)
                     prev_tail_bgr.append(_render_frame_bgr(sc, f_src, n_frames, scene_seed))
+    except BaseException:
+        _pipe_exc = sys.exc_info()
+        raise
+    finally:
+        _tf = time.perf_counter()
+        pipe.__exit__(*_pipe_exc)
+        t_ffmpeg_finalize_s += time.perf_counter() - _tf
 
+    _tu = time.perf_counter()
     storage.upload(local_chunk, remote_key)
+    t_upload_s += time.perf_counter() - _tu
     local_chunk.unlink(missing_ok=True)
-    return {
+
+    total_chunk_s = time.perf_counter() - chunk_t0
+    timing = {
+        "asset_hydrate_s": round(t_asset_hydrate_s, 4),
+        "skia_draw_s": round(t_skia_draw_s, 4),
+        "frame_convert_copy_s": round(t_frame_convert_copy_s, 4),
+        "ink_reveal_s": round(t_ink_reveal_s, 4),
+        "transitions_s": round(t_transitions_s, 4),
+        "pipe_write_s": round(t_pipe_write_s, 4),
+        "ffmpeg_finalize_s": round(t_ffmpeg_finalize_s, 4),
+        "upload_s": round(t_upload_s, 4),
+        "total_chunk_s": round(total_chunk_s, 4),
+        "frames_rendered": frames_written,
+    }
+    res = {
         "chunk_index": chunk_index,
         "remote_key": remote_key,
         "cache_hit": False,
         "frames_rendered": frames_written,
+        "timing": timing,
     }
+    profile_local = work_dir / "chunks" / f"chunk_{chunk_index:04d}_{chunk['chunk_hash']}.profile.json"
+    profile_local.parent.mkdir(parents=True, exist_ok=True)
+    profile_local.write_text(json.dumps(res, indent=2), encoding="utf-8")
+    try:
+        storage.upload(profile_local, f"{remote_key}.profile.json")
+    finally:
+        profile_local.unlink(missing_ok=True)
+    return res
 
 
 def main(argv: list[str] | None = None) -> int:
