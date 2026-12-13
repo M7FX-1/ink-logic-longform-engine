@@ -202,14 +202,20 @@ def _eval_cinematic_camera(
     if preset not in CAMERA_PRESETS:
         preset = CAMERA_PRESETS[abs(seed) % len(CAMERA_PRESETS)]
 
+    post_reveal_mult = 1.0
+    if str(scene.get("entry_reveal", "none")) == "ink_draw_reveal":
+        reveal_dur_s = max(0.0, float(scene.get("entry_reveal_duration_s", 0.85)))
+        if max(0.0, min(1.0, float(u))) * dt_f > reveal_dur_s + 1e-6:
+            post_reveal_mult = 1.0 + 0.018 * (1.0 - e)
+
     if preset == "slow_zoom_in":
-        return 1.00 + 0.12 * e, 0.0, -10.0 * (e - 0.5)
+        return (1.00 + 0.12 * e) * post_reveal_mult, 0.0, -10.0 * (e - 0.5)
     if preset == "slow_zoom_out":
-        return 1.12 - 0.12 * e, 0.0, 10.0 * (e - 0.5)
+        return (1.12 - 0.12 * e) * post_reveal_mult, 0.0, 10.0 * (e - 0.5)
     if preset == "gentle_pan_left":
-        return 1.12, (0.045 - 0.090 * e) * width, (-0.012 + 0.024 * e) * height
+        return 1.12 * post_reveal_mult, (0.045 - 0.090 * e) * width, (-0.012 + 0.024 * e) * height
     if preset == "gentle_pan_right":
-        return 1.12, (-0.045 + 0.090 * e) * width, (0.012 - 0.024 * e) * height
+        return 1.12 * post_reveal_mult, (-0.045 + 0.090 * e) * width, (0.012 - 0.024 * e) * height
 
     # emphasis_punch_in: smooth 0.45 s eased punch at punch_at_s, then gentle drift
     t_cur = max(0.0, min(dt_f, u_eff * dt_f))
@@ -225,7 +231,7 @@ def _eval_cinematic_camera(
         rem = max(0.1, dt_f - (punch_at + punch_dur))
         p = ease_in_out_cubic((t_cur - (punch_at + punch_dur)) / rem)
         zoom = 1.14 + 0.02 * p
-    return zoom, 0.0, -8.0 * (e - 0.5)
+    return zoom * post_reveal_mult, 0.0, -8.0 * (e - 0.5)
 
 
 CEL_CADENCE_HOLDS: dict[str, int] = {
@@ -299,7 +305,7 @@ def resolve_cel_sequence_frame(
 
 
 def build_smear_bridge_rgba(curr_rgba: np.ndarray, next_rgba: np.ndarray) -> np.ndarray:
-    """Create a 1-frame ('On Ones') anime directional motion-smear bridge between two RGBA cels."""
+    """Create a 1-frame ('On Ones') anime directional motion-smear bridge diff-masked ONLY to changed pixels."""
     if curr_rgba.shape != next_rgba.shape:
         next_resized = cv2.resize(next_rgba, (curr_rgba.shape[1], curr_rgba.shape[0]), interpolation=cv2.INTER_LINEAR)
     else:
@@ -309,7 +315,23 @@ def build_smear_bridge_rgba(curr_rgba: np.ndarray, next_rgba: np.ndarray) -> np.
     k = np.zeros((1, 9), dtype=np.float32)
     k[0, :] = np.array([0.05, 0.09, 0.13, 0.16, 0.14, 0.16, 0.13, 0.09, 0.05], dtype=np.float32)
     smeared = cv2.filter2D(blended, -1, k, borderType=cv2.BORDER_REPLICATE)
-    return smeared
+
+    diff = (np.max(np.abs(curr_rgba.astype(np.int16) - next_resized.astype(np.int16)), axis=2) > 18).astype(np.uint8) * 255
+    ellip = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    dilated = cv2.dilate(diff, ellip, iterations=1)
+    mask = cv2.GaussianBlur(dilated.astype(np.float32) / 255.0, (7, 7), 1.8)[..., None]
+    out = curr_rgba.astype(np.float32) * (1.0 - mask) + smeared.astype(np.float32) * mask
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def _apply_reveal_zoom_bgr(bgr: np.ndarray, reveal_u: float) -> np.ndarray:
+    """Apply subtle continuous zoom-in (1.00 -> 1.018 eased) to composited ink_draw_reveal output."""
+    z = 1.0 + 0.018 * ease_in_out_cubic(max(0.0, min(1.0, float(reveal_u))))
+    if z <= 1.0001:
+        return bgr
+    ih, iw = bgr.shape[:2]
+    mat = cv2.getRotationMatrix2D((iw * 0.5, ih * 0.5), 0.0, z)
+    return cv2.warpAffine(bgr, mat, (iw, ih), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
 
 def compute_parallax_layer_transform(
@@ -356,10 +378,11 @@ def compute_parallax_layer_transform(
         angle_deg += -2.5 + 4.0 * e_prog
         layer_zoom *= 0.94 + 0.13 * e_prog
     elif preset == "sail_forward":
-        # Forward sea travel [-70px .. +85px] (155px span), wave heave +-22px, ship pitch/roll +-3.8 deg
-        dx += -70.0 + 155.0 * e_prog
-        dy += 22.0 * math.sin(2.0 * math.pi * 0.45 * t_s + phase)
-        angle_deg += 3.8 * math.sin(2.0 * math.pi * 0.34 * t_s + phase + 0.3)
+        # Smooth grounded maritime glide [-95px .. +115px], gentle waterline heave +-9px, subtle hull roll +-1.4 deg, scale 0.98 -> 1.06
+        dx += -95.0 + 210.0 * e_prog
+        dy += 9.0 * math.sin(2.0 * math.pi * 0.40 * t_s + phase)
+        angle_deg += 1.4 * math.sin(2.0 * math.pi * 0.30 * t_s + phase + 0.3)
+        layer_zoom *= 0.98 + 0.08 * e_prog
     elif preset == "rope_pull":
         # Rhythmic Anticipation -> Pull -> Hold horizontal haul across [-90px .. +90px]
         cycle_s = 1.2
@@ -387,7 +410,9 @@ def compute_parallax_layer_transform(
     elif preset == "pendulum_sway":
         angle_deg += 5.5 * math.sin(2.0 * math.pi * 0.35 * t_s + phase)
     elif preset == "spin_dial":
-        angle_deg += t_s * 22.0
+        # Smooth orbital rock +-5.0 deg + subtle float +-8px (never flips Earth/Mars diagrams upside-down)
+        angle_deg += 5.0 * math.sin(2.0 * math.pi * 0.18 * t_s + phase)
+        dy += 8.0 * math.sin(2.0 * math.pi * 0.25 * t_s + phase)
 
     return dx, dy, layer_zoom, angle_deg
 
@@ -1403,7 +1428,11 @@ def render_chunk_from_manifest(
                     if reveal_state is not None and ti < reveal_frames:
                         _ti = time.perf_counter()
                         reveal_state.target_f = fb.astype(np.float32)
-                        fb = reveal_state.render_at_time(((ti + 1) / float(fps)))
+                        rev_t = (ti + 1) / float(fps)
+                        fb = _apply_reveal_zoom_bgr(
+                            reveal_state.render_at_time(rev_t),
+                            rev_t / max(0.05, reveal_state.duration_s),
+                        )
                         t_ink_reveal_s += time.perf_counter() - _ti
                     _tt = time.perf_counter()
                     if in_type in ("watercolor_brush_wipe", "ink_wipe"):
@@ -1435,7 +1464,11 @@ def render_chunk_from_manifest(
                     cur_bgr = _render_frame_bgr(sc, f, src_n, scene_seed)
                     _ti = time.perf_counter()
                     reveal_state.target_f = cur_bgr.astype(np.float32)
-                    comp = reveal_state.render_at_time((f + 1) / float(fps))
+                    rev_t = (f + 1) / float(fps)
+                    comp = _apply_reveal_zoom_bgr(
+                        reveal_state.render_at_time(rev_t),
+                        rev_t / max(0.05, reveal_state.duration_s),
+                    )
                     t_ink_reveal_s += time.perf_counter() - _ti
                     raw_frame = _bgr_to_rgba_bytes(comp)
                     _tp = time.perf_counter()

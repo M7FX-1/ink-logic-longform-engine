@@ -155,6 +155,8 @@ class InkDrawRevealState:
         small = cv2.GaussianBlur(small, (17, 17), 5.0)
         bloom_mask = cv2.resize(small, (self.width, self.height), interpolation=cv2.INTER_LINEAR)[..., None]
         bloom_mask = np.clip(bloom_mask * (0.85 + 0.15 * bloom_prog), 0.0, 1.0)
+        if u_bloom > 0.80:
+            bloom_mask = np.clip(bloom_mask + (u_bloom - 0.80) / 0.18, 0.0, 1.0)
 
         out = sketched * (1.0 - bloom_mask) + self.target_f * bloom_mask
         return np.clip(out, 0, 255).astype(np.uint8)

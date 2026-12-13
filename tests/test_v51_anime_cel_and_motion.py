@@ -137,15 +137,27 @@ def test_bold_motion_paths_displacement() -> None:
     assert abs(dx1 - dx0) >= 200.0, f"fly_across horizontal displacement too small: {abs(dx1 - dx0):.1f}px"
     assert z1 > z0 + 0.08
 
-    # sail_forward
-    s_dx0, _, _, _ = compute_parallax_layer_transform(cam, 1.0, "sail_forward", 0.0, 1920.0, 1080.0, u=0.0, dt=dt)
-    s_dx1, _, _, _ = compute_parallax_layer_transform(cam, 1.0, "sail_forward", dt, 1920.0, 1080.0, u=1.0, dt=dt)
-    max_roll = max(
-        abs(compute_parallax_layer_transform(cam, 1.0, "sail_forward", i * 0.1, 1920.0, 1080.0, u=(i * 0.1) / dt, dt=dt)[3])
+    # sail_forward (grounded maritime glide: 210px horizontal, gentle +-9px heave, subtle +-1.4 deg roll)
+    s_dx0, _, s_z0, _ = compute_parallax_layer_transform(cam, 1.0, "sail_forward", 0.0, 1920.0, 1080.0, u=0.0, dt=dt)
+    s_dx1, _, s_z1, _ = compute_parallax_layer_transform(cam, 1.0, "sail_forward", dt, 1920.0, 1080.0, u=1.0, dt=dt)
+    samples = [
+        compute_parallax_layer_transform(cam, 1.0, "sail_forward", i * 0.1, 1920.0, 1080.0, u=(i * 0.1) / dt, dt=dt)
         for i in range(37)
-    )
-    assert abs(s_dx1 - s_dx0) >= 100.0, f"sail_forward horizontal displacement too small: {abs(s_dx1 - s_dx0):.1f}px"
-    assert max_roll >= 2.5, f"sail_forward max roll too small: {max_roll:.2f} deg"
+    ]
+    max_roll = max(abs(s[3]) for s in samples)
+    max_heave = max(abs(s[1]) for s in samples)
+    assert abs(s_dx1 - s_dx0) >= 180.0, f"sail_forward horizontal displacement too small: {abs(s_dx1 - s_dx0):.1f}px"
+    assert 0.5 <= max_roll <= 1.6, f"sail_forward roll out of grounded bounds: {max_roll:.2f} deg"
+    assert max_heave <= 9.5, f"sail_forward heave out of grounded bounds: {max_heave:.2f}px"
+    assert s_z1 > s_z0 + 0.05
+
+    # spin_dial (smooth orbital rock +-5 deg, never flips upside-down)
+    spin_samples = [
+        compute_parallax_layer_transform(cam, 1.0, "spin_dial", i * 0.2, 1920.0, 1080.0, u=(i * 0.2) / 6.5, dt=6.5)
+        for i in range(33)
+    ]
+    assert max(abs(s[3]) for s in spin_samples) <= 5.5
+    assert max(abs(s[1]) for s in spin_samples) <= 8.5
 
     # rope_pull
     r_dx0, _, _, _ = compute_parallax_layer_transform(cam, 1.0, "rope_pull", 0.0, 1920.0, 1080.0, u=0.0, dt=dt)
@@ -168,3 +180,42 @@ def test_validator_rejects_gdrive_uri_scheme() -> None:
     with pytest.raises(SpecValidationError) as exc_info:
         validate_job_spec(bad)
     assert any("gdrive://" in e["message"] for e in exc_info.value.errors)
+
+
+def test_smear_bridge_preserves_stationary_pixels() -> None:
+    """build_smear_bridge_rgba smears changed regions while keeping stationary regions 100% razor-sharp."""
+    h, w = 180, 320
+    a = np.zeros((h, w, 4), dtype=np.uint8)
+    # Stationary left half: sharp checkerboard-like high-contrast vertical stripes
+    a[:, :120, :3] = 220
+    a[:, :120, 3] = 255
+    a[20:160, 20:100:4, :3] = 25
+    b = a.copy()
+    # Moving element ONLY in right half (x=210..270)
+    cv2.circle(a, (220, 90), 18, (190, 70, 50, 255), -1)
+    cv2.circle(b, (255, 90), 18, (190, 70, 50, 255), -1)
+
+    smear = build_smear_bridge_rgba(a, b)
+    # Stationary left region (x < 105) must be bit-for-bit identical to curr_rgba (zero blur)
+    assert np.array_equal(smear[:, :105], a[:, :105]), "Stationary region was blurred by smear bridge"
+    # Moving right region must differ from both a and b
+    assert not np.array_equal(smear[:, 190:], a[:, 190:])
+    assert not np.array_equal(smear[:, 190:], b[:, 190:])
+
+
+def test_ink_reveal_smooth_tail_convergence() -> None:
+    """InkDrawRevealState converges smoothly to target_bgr by u_bloom=0.95 (mean_abs_diff < 2.0)."""
+    from engine.transitions.effects import InkDrawRevealState
+
+    h, w = 360, 640
+    target = np.full((h, w, 3), (215, 226, 236), dtype=np.uint8)
+    cv2.rectangle(target, (90, 70), (550, 290), (60, 85, 130), -1)
+    cv2.circle(target, (320, 180), 65, (45, 55, 170), 6)
+
+    dur = 0.55
+    state = InkDrawRevealState.prepare(target, duration_s=dur, seed=42)
+    bloom_start = min(0.35, dur * 0.40)
+    t_95 = bloom_start + 0.95 * (dur - bloom_start)
+    frame_95 = state.render_at_time(t_95)
+    mad = float(np.mean(np.abs(frame_95.astype(np.float32) - target.astype(np.float32))))
+    assert mad < 2.0, f"InkDrawRevealState tail did not converge at u_bloom=0.95: MAD={mad:.3f}"
