@@ -239,6 +239,8 @@ CEL_CADENCE_HOLDS: dict[str, int] = {
     "on_2s": 2,
     "on_3s": 3,
     "on_4s": 4,
+    "on_6s": 6,
+    "on_8s": 8,
 }
 
 
@@ -246,11 +248,13 @@ def resolve_cel_sequence_frame(
     cel_seq: dict[str, Any],
     frame_idx: int,
     fps: int = 30,
+    dt_s: float | None = None,
 ) -> tuple[int, int | None, bool]:
     """Resolve (cel_idx, smear_next_idx, is_smear) for an anime limited-animation cel_sequence.
 
-    Supports cel_cadence ('on_1s', 'on_2s', 'on_3s', 'on_4s'), explicit hold_frames (Anticipation -> Snap -> Hold),
-    loop_mode ('loop', 'ping_pong', 'once_hold'), and 1-frame ('On Ones') smear_on_snap bridges.
+    Supports cel_cadence ('on_1s', 'on_2s', 'on_3s', 'on_4s', 'on_6s', 'on_8s'), explicit hold_frames
+    (Anticipation -> Snap -> Hold), loop_mode ('loop', 'ping_pong', 'once_hold'), scene-paced
+    once_hold scheduling when dt_s >= 1.5, and 1-frame ('On Ones') smear_on_snap bridges.
     """
     frames_refs = cel_seq.get("frames_refs") or []
     n_cels = len(frames_refs)
@@ -264,7 +268,25 @@ def resolve_cel_sequence_frame(
     else:
         cadence = str(cel_seq.get("cel_cadence") or "on_3s").strip().lower()
         h_val = CEL_CADENCE_HOLDS.get(cadence, 3)
-        base_holds = [h_val] * n_cels
+        if loop_mode == "once_hold" and dt_s is not None and float(dt_s) >= 1.5:
+            fps_i = max(1, int(fps))
+            total_frames = max(1, int(round(float(dt_s) * fps_i)))
+            min_step = max(4, h_val)
+            target_land = int(round(0.58 * total_frames))
+            if n_cels == 2:
+                anticipation = max(min_step, target_land)
+                final_hold = max(min_step, total_frames - anticipation)
+                base_holds = [anticipation, final_hold]
+            else:
+                n_mid = n_cels - 2
+                anticipation = max(min_step, min(int(round(0.45 * fps_i)), max(min_step, target_land - n_mid * min_step)))
+                mid_budget = max(n_mid * min_step, target_land - anticipation)
+                q, rem = divmod(mid_budget, n_mid)
+                mid_holds = [q + (1 if i < rem else 0) for i in range(n_mid)]
+                final_hold = max(min_step, total_frames - anticipation - sum(mid_holds))
+                base_holds = [anticipation, *mid_holds, final_hold]
+        else:
+            base_holds = [h_val] * n_cels
 
     # Build expanded timeline schedule of (cel_idx, hold_len)
     if loop_mode == "ping_pong" and n_cels > 2:
@@ -418,21 +440,24 @@ def compute_parallax_layer_transform(
     travel_dir: str = "none",
     flippable: bool = True,
     reverse_motion: bool = False,
+    ground_locked: bool = False,
 ) -> tuple[float, float, float, float]:
     """Compute (dx_px, dy_px, zoom, angle_deg) for a 2.5D parallax layer at depth_z in [0.0, 1.4].
 
     Higher depth_z produces strictly larger camera-driven parallax displacement than lower depth_z.
+    When ground_locked=True, applies the exact same zoom floor and pan clamp as is_bg=True so
+    grounded static layers and stationary-base cel plates move 1:1 with the painted background.
     """
     z = max(0.0, min(1.4, float(depth_z)))
     zoom_delta = cam.zoom - 1.0
     layer_zoom = 1.0 + zoom_delta * (0.45 + 0.55 * z)
-    if is_bg:
+    if is_bg or ground_locked:
         layer_zoom = max(1.16, layer_zoom)
 
     dx = (cam.pan_x_px + cam.rumble_dx) * z
     dy = (cam.pan_y_px + cam.rumble_dy) * z
 
-    if is_bg:
+    if is_bg or ground_locked:
         max_px = max(0.0, (layer_zoom - 1.0) * canvas_w * 0.48)
         max_py = max(0.0, (layer_zoom - 1.0) * canvas_h * 0.48)
         dx = max(-max_px, min(max_px, dx))
@@ -443,6 +468,9 @@ def compute_parallax_layer_transform(
     phase = (abs(int(seed)) % 100) * 0.0628
     u_prog = max(0.0, min(1.0, float(u) if u is not None else (max(0.0, float(t_s)) / max(0.1, float(dt)))))
     e_prog = ease_in_out_cubic(u_prog)
+    # Quantized Limited Animation clocks: on_3s (10 fps at 30fps) and on_4s (7.5 fps at 30fps)
+    t_on3s = math.floor(float(t_s) * 10.0 + 1e-9) / 10.0
+    t_on4s = math.floor(float(t_s) * 7.5 + 1e-9) / 7.5
     dir_sign, _mirror_x = resolve_layer_facing_motion(
         preset,
         facing_dir=facing_dir,
@@ -458,11 +486,11 @@ def compute_parallax_layer_transform(
         angle_deg += dir_sign * (-2.5 + 4.0 * e_prog)
         layer_zoom *= 0.94 + 0.13 * e_prog
     elif preset == "sail_forward":
-        # Smooth grounded maritime glide [-95px .. +115px], gentle waterline heave +-9px, subtle hull roll +-1.4 deg, scale 0.98 -> 1.06
-        dx += dir_sign * (-95.0 + 210.0 * e_prog)
-        dy += 9.0 * math.sin(2.0 * math.pi * 0.40 * t_s + phase)
-        angle_deg += dir_sign * (1.4 * math.sin(2.0 * math.pi * 0.30 * t_s + phase + 0.3))
-        layer_zoom *= 0.98 + 0.08 * e_prog
+        # Limited Animation cel-track glide [-55px .. +65px] (120px span), stepped on_3s heave +-5px & hull roll +-0.9 deg, minimal zoom
+        dx += dir_sign * (-55.0 + 120.0 * e_prog)
+        dy += 5.0 * math.sin(2.0 * math.pi * 0.30 * t_on3s + phase)
+        angle_deg += dir_sign * (0.9 * math.sin(2.0 * math.pi * 0.22 * t_on3s + phase + 0.3))
+        layer_zoom *= 1.00 + 0.015 * e_prog
     elif preset == "rope_pull":
         # Rhythmic Anticipation -> Pull -> Hold horizontal haul across [-90px .. +90px]
         cycle_s = 1.2
@@ -481,18 +509,21 @@ def compute_parallax_layer_transform(
         dx += base_haul + 24.0 * (tug - 0.5)
         dy += 10.0 * math.sin(2.0 * math.pi * 0.42 * t_s + phase)
     elif preset == "bob_sea":
-        dy += 20.0 * math.sin(2.0 * math.pi * 0.42 * t_s + phase)
-        angle_deg += 3.2 * math.sin(2.0 * math.pi * 0.31 * t_s + phase + 0.4)
+        # Limited Animation stepped on_4s heavy wooden-vessel swell (+-7px heave, +-1.2 deg roll)
+        dy += 7.0 * math.sin(2.0 * math.pi * 0.28 * t_on4s + phase)
+        angle_deg += 1.2 * math.sin(2.0 * math.pi * 0.20 * t_on4s + phase + 0.4)
     elif preset == "float_air":
-        dy += 24.0 * math.sin(2.0 * math.pi * 0.28 * t_s + phase)
-        dx += 32.0 * math.cos(2.0 * math.pi * 0.19 * t_s + phase)
-        angle_deg += 2.2 * math.sin(2.0 * math.pi * 0.24 * t_s + phase + 0.2)
+        # Limited Animation stepped on_3s aerial float
+        dy += 24.0 * math.sin(2.0 * math.pi * 0.28 * t_on3s + phase)
+        dx += 32.0 * math.cos(2.0 * math.pi * 0.19 * t_on3s + phase)
+        angle_deg += 2.2 * math.sin(2.0 * math.pi * 0.24 * t_on3s + phase + 0.2)
     elif preset == "pendulum_sway":
-        angle_deg += 5.5 * math.sin(2.0 * math.pi * 0.35 * t_s + phase)
+        # Limited Animation stepped on_3s pendulum swing
+        angle_deg += 5.5 * math.sin(2.0 * math.pi * 0.35 * t_on3s + phase)
     elif preset == "spin_dial":
-        # Smooth orbital rock +-5.0 deg + subtle float +-8px (never flips Earth/Mars diagrams upside-down)
-        angle_deg += 5.0 * math.sin(2.0 * math.pi * 0.18 * t_s + phase)
-        dy += 8.0 * math.sin(2.0 * math.pi * 0.25 * t_s + phase)
+        # Limited Animation stepped on_3s orbital rock +-5.0 deg + subtle float +-8px (never flips Earth/Mars diagrams upside-down)
+        angle_deg += 5.0 * math.sin(2.0 * math.pi * 0.18 * t_on3s + phase)
+        dy += 8.0 * math.sin(2.0 * math.pi * 0.25 * t_on3s + phase)
 
     return dx, dy, layer_zoom, angle_deg
 
@@ -944,6 +975,14 @@ def _render_scene_frame(
         or "above_all"
     ).strip().lower()
 
+    bg_depth_z: float | None = None
+    for _bg_idx, _bg_ly in enumerate(raw_parallax_layers):
+        _bg_role = str(_bg_ly.get("role") or _bg_ly.get("depth_plane") or "").lower()
+        _bg_dz = float(_bg_ly.get("depth_z", 0.24 if _bg_role in ("bg", "distant") else 0.65))
+        if _bg_role in ("bg", "distant") or (_bg_idx == 0 and _bg_dz <= 0.35):
+            bg_depth_z = float(_bg_ly.get("depth_z", 0.24))
+            break
+
     def _draw_v5_parallax_layer(c, layer: dict[str, Any], l_idx: int) -> None:
         rgba = None
         cel_seq = layer.get("cel_sequence")
@@ -952,7 +991,7 @@ def _render_scene_frame(
             if f_refs:
                 cel_frame_idx = int(round(t_layer * 30.0))
                 c_idx, nxt_idx, is_smear = resolve_cel_sequence_frame(
-                    {**cel_seq, "frames_refs": f_refs}, cel_frame_idx, fps=30
+                    {**cel_seq, "frames_refs": f_refs}, cel_frame_idx, fps=30, dt_s=dt_layer
                 )
                 rgba = rgba_cache[f_refs[c_idx]]
                 if is_smear and nxt_idx is not None and nxt_idx < len(f_refs):
@@ -967,6 +1006,13 @@ def _render_scene_frame(
         depth_z = float(layer.get("depth_z", default_z))
         is_bg_layer = role in ("bg", "distant") or (l_idx == 0 and depth_z <= 0.35)
         motion_preset = resolve_layer_motion_preset(scene, layer)
+        ground_locked = (
+            (not is_bg_layer)
+            and (bg_depth_z is not None)
+            and (motion_preset == "none")
+            and (not bool(layer.get("parallax_float", False)))
+        )
+        eff_depth_z = bg_depth_z if (ground_locked and bg_depth_z is not None) else depth_z
         facing_dir = str(layer.get("facing_dir") or "none")
         travel_dir = str(layer.get("travel_dir") or "none")
         flippable = bool(layer.get("flippable", True))
@@ -982,7 +1028,7 @@ def _render_scene_frame(
             rgba = np.ascontiguousarray(rgba[:, ::-1, :])
         dx, dy, lz, ang = compute_parallax_layer_transform(
             cam,
-            depth_z,
+            eff_depth_z,
             motion_preset,
             t_layer,
             float(c.width),
@@ -995,6 +1041,7 @@ def _render_scene_frame(
             travel_dir=travel_dir,
             flippable=flippable,
             reverse_motion=reverse_motion,
+            ground_locked=ground_locked,
         )
         alpha_val = float(layer.get("opacity", layer.get("alpha", 1.0)))
         user_scale = float(layer.get("scale", 1.0))
@@ -1002,7 +1049,7 @@ def _render_scene_frame(
         y_norm = float(layer.get("y_norm", 0.5))
 
         c.save()
-        if is_bg_layer:
+        if is_bg_layer or ground_locked:
             c.translate(c.width * 0.5 + dx, c.height * 0.5 + dy)
             c.scale(lz * user_scale, lz * user_scale)
             if abs(ang) > 1e-3:
@@ -1124,18 +1171,19 @@ def _render_scene_frame(
                 labels = [str(lb) for lb in vdata.get("labels", ["Origin", "Waypoint", "Checkpoint", "Target"])]
                 render_map_route_trace(c, t_u, pts, labels=labels)
 
-        for layer in [*scene.get("parallax_layers", []), *scene.get("layers", [])]:
-            if str(layer.get("depth_plane", "midground")) == "midground":
-                ref = str(layer.get("asset_ref", ""))
-                if ref in rgba_cache:
-                    _draw_rgba_centered(
-                        c,
-                        rgba_cache[ref],
-                        float(layer.get("x_norm", 0.5)) * c.width,
-                        float(layer.get("y_norm", 0.5)) * c.height,
-                        float(layer.get("scale", 1.0)),
-                        alpha=float(layer.get("alpha", 1.0)),
-                    )
+        if not has_v5_parallax:
+            for layer in [*scene.get("parallax_layers", []), *scene.get("layers", [])]:
+                if str(layer.get("depth_plane", "midground")) == "midground":
+                    ref = str(layer.get("asset_ref", ""))
+                    if ref in rgba_cache:
+                        _draw_rgba_centered(
+                            c,
+                            rgba_cache[ref],
+                            float(layer.get("x_norm", 0.5)) * c.width,
+                            float(layer.get("y_norm", 0.5)) * c.height,
+                            float(layer.get("scale", 1.0)),
+                            alpha=float(layer.get("alpha", 1.0)),
+                        )
 
         for p_idx, prop in enumerate(scene.get("props", [])):
             ref = str(prop.get("asset_ref", ""))

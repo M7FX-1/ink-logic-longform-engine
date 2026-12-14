@@ -13,8 +13,11 @@ import pytest
 
 from engine.effects.registry import EffectRegistry
 from engine.pipeline.render_chunk import (
+    CEL_CADENCE_HOLDS,
+    _eval_cinematic_camera,
     _render_scene_frame,
     compute_parallax_layer_transform,
+    resolve_cel_sequence_frame,
     resolve_layer_facing_motion,
     resolve_layer_motion_preset,
 )
@@ -549,3 +552,253 @@ def test_qa_collect_resolved_layer_presets_valid_and_invalid_scenes() -> None:
     assert invalid_tower["qa_violation"] is not None
     assert "GROUNDED_STATIC" in invalid_tower["qa_violation"]
     assert "float_air" in invalid_tower["qa_violation"]
+
+
+# ---------------------------------------------------------------------------
+# Test 7: S06 Chapter Card over v5 parallax_layers (asset_ref + image_ref, role="bg", no depth_plane)
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("callout_z_order", ["above_all", "behind_foreground"])
+def test_s06_chapter_card_v5_parallax_renders_ink_and_crimson(callout_z_order: str) -> None:
+    w, h = 1280, 720
+    parchment_rgba = np.full((h, w, 4), (244, 239, 230, 255), dtype=np.uint8)
+    bg_ref = "drive://s06_chapter_bg_v5"
+    scene = {
+        "scene_id": "S06",
+        "layout_archetype": "chapter_card_editorial",
+        "duration_s": 2.15,
+        "camera_preset": "slow_zoom_in",
+        "callout_z_order": callout_z_order,
+        "bg_image_ref": bg_ref,
+        "movers": [],
+        "visual_data": {
+            "chapter_num": "CHAPTER 01",
+            "title": "THE INVISIBLE WALL",
+        },
+        "parallax_layers": [
+            {
+                "layer_id": "S06_layer_0_bg",
+                "asset_ref": bg_ref,
+                "image_ref": bg_ref,
+                "role": "bg",
+                "depth_z": 0.24,
+                "motion_preset": "none",
+                "physics_class": "GROUNDED_STATIC",
+            }
+        ],
+        "effects": [],
+        "props": [],
+        "characters": [],
+    }
+
+    canvas = create_canvas(w, h, backend="auto")
+    _render_scene_frame(
+        canvas=canvas,
+        scene=scene,
+        u=0.5,
+        dt=2.15,
+        seed=42,
+        paper_tex=parchment_rgba.copy(),
+        registry=EffectRegistry(),
+        parallax=ParallaxStack(overscan_scale=1.12),
+        rgba_cache={bg_ref: parchment_rgba},
+        host_3a_rig=None,
+    )
+    frame_rgba = canvas.to_numpy_rgba()
+    band = frame_rgba[int(h * 0.32) : int(h * 0.68), int(w * 0.15) : int(w * 0.85), :3]
+    r = band[:, :, 0].astype(np.int16)
+    g = band[:, :, 1].astype(np.int16)
+    b = band[:, :, 2].astype(np.int16)
+
+    dark_ink_px = int(((r < 95) & (g < 95) & (b < 95)).sum())
+    crimson_px = int(((r > 130) & ((r - g) > 55) & ((r - b) > 55)).sum())
+
+    assert dark_ink_px > 500, f"[{callout_z_order}] Expected dark ink typography pixels, got {dark_ink_px}"
+    assert crimson_px > 100, f"[{callout_z_order}] Expected crimson chapter badge/rule pixels, got {crimson_px}"
+
+
+# ---------------------------------------------------------------------------
+# Test 8: S11 Ground-Lock (0.0px Relative Drift for GROUNDED_STATIC Tower While Ship Moves)
+# ---------------------------------------------------------------------------
+def test_s11_ground_lock_zero_relative_drift_while_ship_moves() -> None:
+    w, h = 640, 360
+    dt = 5.83
+
+    # Background plate: warm parchment with a distinct pure-blue anchor square at (200, 180)
+    bg_rgba = np.full((h, w, 4), (244, 239, 230, 255), dtype=np.uint8)
+    bg_rgba[140:160, 190:210, :] = (20, 40, 230, 255)  # blue marker on ground
+
+    # Grounded clock tower cutout: transparent except a pure-green marker at (320, 180)
+    tower_rgba = np.zeros((h, w, 4), dtype=np.uint8)
+    tower_rgba[190:210, 240:260, :] = (20, 220, 40, 255)  # green marker on tower (dx=50, dy=50 -> exact 58.0px at 1.16x)
+
+    # Floating ship cutout: transparent except a pure-red marker at (440, 210)
+    ship_rgba = np.zeros((h, w, 4), dtype=np.uint8)
+    ship_rgba[200:220, 430:450, :] = (230, 30, 30, 255)  # red marker on ship
+
+    scene = {
+        "scene_id": "S11",
+        "layout_archetype": "split_screen_comparison",
+        "duration_s": dt,
+        "camera_preset": "gentle_pan_right",
+        "movers": ["S11_layer_2_ship"],
+        "parallax_layers": [
+            {
+                "layer_id": "S11_layer_0_bg",
+                "asset_ref": "mem://s11_bg",
+                "image_ref": "mem://s11_bg",
+                "role": "bg",
+                "depth_z": 0.24,
+                "motion_preset": "none",
+                "physics_class": "GROUNDED_STATIC",
+            },
+            {
+                "layer_id": "S11_layer_1_tower",
+                "asset_ref": "mem://s11_tower",
+                "image_ref": "mem://s11_tower",
+                "role": "fg",
+                "depth_z": 1.08,
+                "motion_preset": "none",
+                "physics_class": "GROUNDED_STATIC",
+            },
+            {
+                "layer_id": "S11_layer_2_ship",
+                "asset_ref": "mem://s11_ship",
+                "image_ref": "mem://s11_ship",
+                "role": "subject",
+                "depth_z": 1.12,
+                "motion_preset": "bob_sea",
+                "physics_class": "FLUID_BUOYANT",
+                "facing_dir": "left",
+                "flippable": True,
+            },
+        ],
+        "effects": [],
+        "props": [],
+        "characters": [],
+    }
+    rgba_cache = {
+        "mem://s11_bg": bg_rgba,
+        "mem://s11_tower": tower_rgba,
+        "mem://s11_ship": ship_rgba,
+    }
+    paper_tex = np.full((h, w, 4), (244, 239, 230, 255), dtype=np.uint8)
+    canvas = create_canvas(w, h, backend="auto")
+    registry = EffectRegistry()
+    parallax = ParallaxStack(overscan_scale=1.12)
+
+    def _centroid(weight_map: np.ndarray) -> tuple[float, float]:
+        w_pos = np.clip(weight_map.astype(np.float64), 0.0, None)
+        total = float(w_pos.sum())
+        assert total > 500.0, "Expected marker pixels in rendered frame"
+        ys, xs = np.indices(w_pos.shape, dtype=np.float64)
+        return float((xs * w_pos).sum() / total), float((ys * w_pos).sum() / total)
+
+    rel_tower_offsets: list[tuple[float, float]] = []
+    rel_ship_offsets: list[tuple[float, float]] = []
+
+    for u in np.linspace(0.0, 1.0, 11):
+        # Verify exact transform equivalence for ground_locked
+        cam = CameraState()
+        cam.zoom, cam.pan_x_px, cam.pan_y_px = _eval_cinematic_camera(float(u), dt, scene, 42, float(w), float(h))
+        bg_tf = compute_parallax_layer_transform(cam, 0.24, "none", float(u) * dt, float(w), float(h), is_bg=True, u=float(u), dt=dt)
+        tw_tf = compute_parallax_layer_transform(cam, 0.24, "none", float(u) * dt, float(w), float(h), is_bg=False, ground_locked=True, u=float(u), dt=dt)
+        assert bg_tf == tw_tf, f"Ground-locked transform diverged at u={u}: bg={bg_tf}, tower={tw_tf}"
+
+        _render_scene_frame(
+            canvas, scene, float(u), dt, 42, paper_tex, registry, parallax, rgba_cache=rgba_cache, host_3a_rig=None
+        )
+        fr = canvas.to_numpy_rgba()
+        r, g, b = fr[:, :, 0].astype(np.int16), fr[:, :, 1].astype(np.int16), fr[:, :, 2].astype(np.int16)
+        bx, by = _centroid(np.maximum(0, b - np.maximum(r, g) - 40))
+        gx, gy = _centroid(np.maximum(0, g - np.maximum(r, b) - 40))
+        rx, ry = _centroid(np.maximum(0, r - np.maximum(g, b) - 40))
+        rel_tower_offsets.append((gx - bx, gy - by))
+        rel_ship_offsets.append((rx - bx, ry - by))
+
+    tower_dx_drift = max(abs(x - rel_tower_offsets[0][0]) for x, _ in rel_tower_offsets)
+    tower_dy_drift = max(abs(y - rel_tower_offsets[0][1]) for _, y in rel_tower_offsets)
+    assert tower_dx_drift < 0.25 and tower_dy_drift < 0.25, (
+        f"Tower drifted relative to bg: dx={tower_dx_drift:.3f}px, dy={tower_dy_drift:.3f}px"
+    )
+
+    # Ship MUST move independently relative to bg (parallax + bob_sea)
+    ship_dx_span = max(x for x, _ in rel_ship_offsets) - min(x for x, _ in rel_ship_offsets)
+    ship_dy_span = max(y for _, y in rel_ship_offsets) - min(y for _, y in rel_ship_offsets)
+    assert ship_dx_span > 15.0, f"Expected ship to move horizontally relative to bg, got span={ship_dx_span:.2f}px"
+    assert ship_dy_span > 3.0, f"Expected ship to heave vertically via bob_sea, got span={ship_dy_span:.2f}px"
+
+
+# ---------------------------------------------------------------------------
+# Test 9: Limited Animation Stepped Cadence for bob_sea (on_4s) & sail_forward (on_3s)
+# ---------------------------------------------------------------------------
+def test_limited_animation_stepped_cadence_bob_sea_and_sail_forward() -> None:
+    cam = CameraState(zoom=1.0, pan_x_px=0.0, pan_y_px=0.0)
+    dt = 5.25
+
+    # bob_sea: stepped on_4s (frames 0..3 identical, changes at frame 4; bounded <=7px heave, <=1.2 deg roll)
+    bob_frames = [
+        compute_parallax_layer_transform(cam, 1.12, "bob_sea", f / 30.0, 1920.0, 1080.0, seed=7, u=(f / 30.0) / dt, dt=dt)
+        for f in range(60)
+    ]
+    assert bob_frames[0] == bob_frames[1] == bob_frames[2] == bob_frames[3], "bob_sea must hold across on_4s (frames 0..3)"
+    assert bob_frames[4] != bob_frames[3], "bob_sea must step on frame 4 (on_4s)"
+    assert max(abs(x[1]) for x in bob_frames) <= 7.01
+    assert max(abs(x[3]) for x in bob_frames) <= 1.21
+
+    # sail_forward: smooth 120px glide, stepped on_3s heave/roll, minimal zoom (1.00 -> 1.015)
+    sail_frames = [
+        compute_parallax_layer_transform(
+            cam, 1.12, "sail_forward", f / 30.0, 1920.0, 1080.0, seed=7, u=(f / 30.0) / dt, dt=dt, facing_dir="left"
+        )
+        for f in range(int(round(dt * 30)) + 1)
+    ]
+    # Stepped on_3s for dy and angle_deg across frames 0, 1, 2; changes at frame 3
+    assert sail_frames[0][1] == sail_frames[1][1] == sail_frames[2][1], "sail_forward heave must hold on_3s (frames 0..2)"
+    assert sail_frames[0][3] == sail_frames[1][3] == sail_frames[2][3], "sail_forward roll must hold on_3s (frames 0..2)"
+    assert sail_frames[3][1] != sail_frames[2][1], "sail_forward heave must step at frame 3 (on_3s)"
+    # Horizontal glide stays smooth and bounded to 120px
+    assert abs(abs(sail_frames[-1][0] - sail_frames[0][0]) - 120.0) < 1e-6
+    assert max(abs(x[1]) for x in sail_frames) <= 5.01
+    assert max(abs(x[3]) for x in sail_frames) <= 0.91
+    assert abs(sail_frames[0][2] - 1.00) < 1e-6
+    assert abs(sail_frames[-1][2] - 1.015) < 1e-6
+
+    # pendulum_sway, float_air, spin_dial also step on_3s
+    for preset in ("pendulum_sway", "float_air", "spin_dial"):
+        p_frames = [
+            compute_parallax_layer_transform(cam, 1.0, preset, f / 30.0, 1920.0, 1080.0, seed=11, u=(f / 30.0) / dt, dt=dt)
+            for f in range(6)
+        ]
+        assert p_frames[0] == p_frames[1] == p_frames[2], f"{preset} must hold on_3s across frames 0..2"
+        assert p_frames[3] != p_frames[2], f"{preset} must step at frame 3 (on_3s)"
+
+
+# ---------------------------------------------------------------------------
+# Test 10: Limited Animation once_hold Cel Pacing over 6.0s Scene
+# ---------------------------------------------------------------------------
+def test_once_hold_cel_pacing_over_6s_scene() -> None:
+    assert CEL_CADENCE_HOLDS["on_6s"] == 6
+    assert CEL_CADENCE_HOLDS["on_8s"] == 8
+
+    cel_seq = {
+        "frames_refs": ["drive://c0", "drive://c1", "drive://c2", "drive://c3"],
+        "cel_cadence": "on_4s",
+        "loop_mode": "once_hold",
+        "smear_on_snap": False,
+    }
+    dt_s = 6.0
+    fps = 30
+    total_f = int(round(dt_s * fps))
+    timeline = [resolve_cel_sequence_frame(cel_seq, f, fps=fps, dt_s=dt_s)[0] for f in range(total_f)]
+
+    # Must NOT finish all 4 cels in 0.4s (frame 12)
+    assert timeline[12] == 0, f"Expected Pose 0 anticipation hold at t=0.4s (f=12), got Pose {timeline[12]}"
+    # Must visit all 4 poses monotonically
+    assert sorted(set(timeline)) == [0, 1, 2, 3]
+    assert all(timeline[i] <= timeline[i + 1] for i in range(total_f - 1))
+
+    # Final pose (Pose 3) lands around 55%-65% of the scene and holds to the end
+    first_final_f = timeline.index(3)
+    land_frac = first_final_f / float(total_f)
+    assert 0.50 <= land_frac <= 0.68, f"Expected final hold to land around 55-65% of scene, got {land_frac:.2%}"
+    assert all(p == 3 for p in timeline[first_final_f:])

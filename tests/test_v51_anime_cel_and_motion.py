@@ -137,7 +137,7 @@ def test_bold_motion_paths_displacement() -> None:
     assert abs(dx1 - dx0) >= 200.0, f"fly_across horizontal displacement too small: {abs(dx1 - dx0):.1f}px"
     assert z1 > z0 + 0.08
 
-    # sail_forward (grounded maritime glide: 210px horizontal, gentle +-9px heave, subtle +-1.4 deg roll)
+    # sail_forward (Limited Animation cel-track glide: 120px horizontal, stepped on_3s +-5px heave, +-0.9 deg roll, minimal zoom)
     s_dx0, _, s_z0, _ = compute_parallax_layer_transform(cam, 1.0, "sail_forward", 0.0, 1920.0, 1080.0, u=0.0, dt=dt)
     s_dx1, _, s_z1, _ = compute_parallax_layer_transform(cam, 1.0, "sail_forward", dt, 1920.0, 1080.0, u=1.0, dt=dt)
     samples = [
@@ -146,10 +146,10 @@ def test_bold_motion_paths_displacement() -> None:
     ]
     max_roll = max(abs(s[3]) for s in samples)
     max_heave = max(abs(s[1]) for s in samples)
-    assert abs(s_dx1 - s_dx0) >= 180.0, f"sail_forward horizontal displacement too small: {abs(s_dx1 - s_dx0):.1f}px"
-    assert 0.5 <= max_roll <= 1.6, f"sail_forward roll out of grounded bounds: {max_roll:.2f} deg"
-    assert max_heave <= 9.5, f"sail_forward heave out of grounded bounds: {max_heave:.2f}px"
-    assert s_z1 > s_z0 + 0.05
+    assert 115.0 <= abs(s_dx1 - s_dx0) <= 125.0, f"sail_forward horizontal displacement out of bounds: {abs(s_dx1 - s_dx0):.1f}px"
+    assert 0.5 <= max_roll <= 1.0, f"sail_forward roll out of grounded bounds: {max_roll:.2f} deg"
+    assert max_heave <= 5.5, f"sail_forward heave out of grounded bounds: {max_heave:.2f}px"
+    assert 0.01 <= (s_z1 - s_z0) <= 0.02
 
     # spin_dial (smooth orbital rock +-5 deg, never flips upside-down)
     spin_samples = [

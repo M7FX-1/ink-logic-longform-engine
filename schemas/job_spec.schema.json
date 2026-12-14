@@ -497,7 +497,9 @@
                       "on_1s",
                       "on_2s",
                       "on_3s",
-                      "on_4s"
+                      "on_4s",
+                      "on_6s",
+                      "on_8s"
                     ],
                     "default": "on_3s"
                   },
@@ -569,6 +571,10 @@
               },
               "ground_depth_z": {
                 "type": "number"
+              },
+              "parallax_float": {
+                "type": "boolean",
+                "default": false
               }
             }
           }
