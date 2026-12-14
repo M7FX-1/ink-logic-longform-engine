@@ -432,7 +432,15 @@
                   "spin_dial",
                   "fly_across",
                   "sail_forward",
-                  "rope_pull"
+                  "rope_pull",
+                  "impact_micro_shake",
+                  "draw_on",
+                  "cel_overlay",
+                  "ground_translate",
+                  "stride_sync",
+                  "suspension_jitter",
+                  "bank_tilt",
+                  "altitude_arc"
                 ]
               },
               "plane": {
@@ -515,6 +523,52 @@
                     "default": false
                   }
                 }
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "physics_class": {
+                "type": "string",
+                "enum": [
+                  "GROUNDED_STATIC",
+                  "GROUNDED_LOCOMOTIVE",
+                  "FLUID_BUOYANT",
+                  "AERIAL_FREE",
+                  "PENDULUM_HUNG",
+                  "ROTARY_MECHANICAL"
+                ]
+              },
+              "facing_dir": {
+                "type": "string",
+                "enum": [
+                  "left",
+                  "right",
+                  "toward",
+                  "away",
+                  "none"
+                ]
+              },
+              "travel_dir": {
+                "type": "string",
+                "enum": [
+                  "left",
+                  "right",
+                  "toward",
+                  "away",
+                  "none"
+                ]
+              },
+              "flippable": {
+                "type": "boolean",
+                "default": true
+              },
+              "reverse_motion": {
+                "type": "boolean",
+                "default": false
+              },
+              "ground_depth_z": {
+                "type": "number"
               }
             }
           }
@@ -593,6 +647,22 @@
             "above_all",
             "behind_foreground"
           ]
+        },
+        "movers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "camera_only": {
+          "type": "boolean",
+          "default": false
+        },
+        "ground_depth_z": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.4
         }
       }
     },
