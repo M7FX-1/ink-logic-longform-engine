@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ink-and-logic.local/schemas/fix_ticket.schema.json",
+  "title": "Ink & Logic Fix Ticket (v2.2.0)",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "ticket_id",
+    "project_id",
+    "tier",
+    "gate_id",
+    "scene_id",
+    "asset_id",
+    "retry_count",
+    "max_retries",
+    "issue",
+    "recommended_action",
+    "status"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "pattern": "^2\\.2\\.\\d+$" },
+    "ticket_id": { "type": "string", "minLength": 1 },
+    "project_id": { "type": "string", "minLength": 1 },
+    "tier": { "type": "integer", "minimum": 1, "maximum": 4 },
+    "gate_id": {
+      "type": "string",
+      "enum": ["QA-01", "QA-02", "QA-03", "QA-04", "QA-05", "QA-06", "QA-07", "R-12", "R-14", "R-26", "CI"]
+    },
+    "scene_id": { "type": ["string", "null"] },
+    "asset_id": { "type": ["string", "null"] },
+    "retry_count": { "type": "integer", "minimum": 0 },
+    "max_retries": { "type": "integer", "minimum": 1 },
+    "issue": { "type": "string", "minLength": 1 },
+    "recommended_action": { "type": "string", "minLength": 1 },
+    "status": { "type": "string", "enum": ["OPEN", "RESOLVED", "ABORTED"] }
+  }
+}

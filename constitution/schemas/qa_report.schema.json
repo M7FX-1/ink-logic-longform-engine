@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ink-and-logic.local/schemas/qa_report.schema.json",
+  "title": "Ink & Logic QA Report (v2.2.0)",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "project_id",
+    "mp4_path",
+    "overall_status",
+    "gates",
+    "proof_sheets"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "pattern": "^2\\.2\\.\\d+$" },
+    "project_id": { "type": "string", "minLength": 1 },
+    "mp4_path": { "type": "string", "minLength": 1 },
+    "ffmpeg_version": { "type": "string" },
+    "overall_status": { "type": "string", "enum": ["PASS", "WARN", "FAIL"] },
+    "gates": {
+      "type": "object",
+      "required": ["QA-01", "QA-02", "QA-03", "QA-04", "QA-05", "QA-06", "QA-07"],
+      "properties": {
+        "QA-01": { "$ref": "#/$defs/gate_result" },
+        "QA-02": { "$ref": "#/$defs/gate_result" },
+        "QA-03": { "$ref": "#/$defs/gate_result" },
+        "QA-04": { "$ref": "#/$defs/gate_result" },
+        "QA-05": { "$ref": "#/$defs/gate_result" },
+        "QA-06": { "$ref": "#/$defs/gate_result" },
+        "QA-07": { "$ref": "#/$defs/gate_result" }
+      }
+    },
+    "proof_sheets": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    }
+  },
+  "$defs": {
+    "gate_result": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": { "type": "string", "enum": ["PASS", "WARN", "FAIL"] },
+        "errors": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ink-and-logic.local/schemas/render_plan.schema.json",
+  "title": "Ink & Logic Render Plan (v2.2.0)",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "project_id",
+    "profile",
+    "engine_commit_sha",
+    "status",
+    "master_audio",
+    "asset_hashes",
+    "chunks",
+    "qa_prechecks",
+    "errors"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "pattern": "^2\\.2\\.\\d+$" },
+    "project_id": { "type": "string", "minLength": 1 },
+    "profile": { "type": "string", "enum": ["longform_16x9", "shorts_9x16"] },
+    "engine_commit_sha": { "type": "string", "minLength": 6 },
+    "status": { "type": "string", "enum": ["READY", "BLOCKED"] },
+    "master_audio": {
+      "type": "object",
+      "required": ["path", "sha256", "duration_s", "total_frames"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "type": "string", "minLength": 6 },
+        "duration_s": { "type": "number", "exclusiveMinimum": 0 },
+        "total_frames": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "asset_hashes": {
+      "type": "object",
+      "additionalProperties": { "type": "string", "minLength": 6 }
+    },
+    "chunks": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "required": ["chunk_id", "scene_ids", "start_frame", "end_frame", "chunk_hash"],
+        "properties": {
+          "chunk_id": { "type": "string", "minLength": 1 },
+          "scene_ids": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "start_frame": { "type": "integer", "minimum": 0 },
+          "end_frame": { "type": "integer", "minimum": 1 },
+          "chunk_hash": { "type": "string", "minLength": 8 }
+        }
+      }
+    },
+    "qa_prechecks": {
+      "type": "object",
+      "required": ["R-14", "R-12", "R-22", "R-23", "R-26"],
+      "additionalProperties": { "type": "string", "enum": ["PASS", "WARN", "FAIL"] }
+    },
+    "errors": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}

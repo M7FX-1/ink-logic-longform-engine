@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ink-and-logic.local/schemas/asset_manifest.schema.json",
+  "title": "Ink & Logic Asset Manifest (v2.2.0)",
+  "type": "object",
+  "required": ["schema_version", "style_lock_id", "assets"],
+  "properties": {
+    "schema_version": { "type": "string", "pattern": "^2\\.2\\.\\d+$" },
+    "style_lock_id": { "type": "string", "minLength": 1 },
+    "assets": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "asset_id",
+          "path",
+          "canvas_px",
+          "anchor_norm",
+          "pivot_norm",
+          "physics_class",
+          "facing_dir",
+          "flippable",
+          "stride_px",
+          "style_lock_id",
+          "alpha_verified",
+          "halo_score"
+        ],
+        "properties": {
+          "asset_id": { "type": "string", "minLength": 1 },
+          "path": { "type": "string", "minLength": 1 },
+          "canvas_px": {
+            "type": "array",
+            "items": { "type": "integer", "minimum": 1 },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "anchor_norm": {
+            "type": "array",
+            "items": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "pivot_norm": {
+            "type": "array",
+            "items": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "physics_class": {
+            "type": "string",
+            "enum": [
+              "GROUNDED_STATIC",
+              "GROUNDED_LOCOMOTIVE",
+              "FLUID_BUOYANT",
+              "AERIAL_FREE",
+              "PENDULUM_HUNG",
+              "ROTARY_MECHANICAL"
+            ]
+          },
+          "facing_dir": {
+            "type": "string",
+            "enum": ["right", "left", "front", "back", "top_down_up", "top_down_right", "omni"]
+          },
+          "flippable": { "type": "boolean" },
+          "stride_px": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+          "style_lock_id": { "type": "string", "minLength": 1 },
+          "alpha_verified": { "type": "boolean" },
+          "halo_score": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+        }
+      }
+    }
+  }
+}
