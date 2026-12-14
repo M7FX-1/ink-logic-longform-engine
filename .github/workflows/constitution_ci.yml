@@ -114,4 +114,4 @@ jobs:
           ffmpeg -hide_banner -loglevel error -y -f lavfi -i "sine=frequency=440:duration=2" -ac 1 -ar 48000 -c:a pcm_s16le /tmp/rhubarb_test_2s.wav
           rhubarb -r pocketSphinx --extendedShapes GHX -f json -o /tmp/rhubarb_test_2s.json /tmp/rhubarb_test_2s.wav
           python3 -c 'import json; d=json.load(open("/tmp/rhubarb_test_2s.json")); assert len(d["mouthCues"]) >= 1; print("Rhubarb CI PASS:", len(d["mouthCues"]), "cues")'
-          python3 constitution/patches_v2.2/r07_rhubarb_and_rms_fallback.py /tmp/rhubarb_test_2s.wav /tmp/r07_out.json
+          python3 constitution/patches_v2.2/r07_rhubarb_and_rms_fallback.py --wav /tmp/rhubarb_test_2s.wav --out /tmp/r07_out.json
