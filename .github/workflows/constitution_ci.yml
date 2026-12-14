@@ -1,0 +1,117 @@
+name: Constitution v2.2.0 Verification CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "constitution/**"
+      - "assets/fonts/**"
+      - ".github/workflows/constitution_ci.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "constitution/**"
+      - "assets/fonts/**"
+      - ".github/workflows/constitution_ci.yml"
+  workflow_dispatch:
+
+jobs:
+  verify_constitution:
+    name: Verify Constitution v2.2.0 (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install FFmpeg & unzip
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg unzip
+          ffmpeg -version | head -n 3
+
+      - name: Install verification Python packages
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install "jsonschema>=4.23.0" "pillow>=10.0.0" "numpy>=1.26.0"
+
+      - name: Ensure OFL Poppins-Bold.ttf is present
+        run: |
+          if [ ! -f assets/fonts/Poppins-Bold.ttf ]; then
+            mkdir -p assets/fonts
+            curl -fsSL -o assets/fonts/Poppins-Bold.ttf \
+              https://raw.githubusercontent.com/google/fonts/main/ofl/poppins/Poppins-Bold.ttf
+          fi
+
+      - name: Run Constitution Consistency & Schema Suite
+        run: |
+          python3 constitution/tests/test_constitution_consistency.py
+
+      - name: Run R-04 Bundled Poppins Font Auto-Shrink & Burn-In Test
+        run: |
+          python3 constitution/patches_v2.2/test_r04_poppins_shrink.py
+
+      - name: Run R-02 Stereo Channel-Layout & Ducking Smoke Test (FFmpeg 6.1.1)
+        run: |
+          python3 - << 'PY'
+          import json, subprocess, tempfile, wave
+          from pathlib import Path
+          import numpy as np
+
+          sr = 48000
+          t = np.linspace(0, 6.0, int(sr * 6.0), endpoint=False)
+          left = 0.20 * np.sin(2 * np.pi * 220 * t)
+          right = 0.20 * np.sin(2 * np.pi * 330 * t)
+          music = np.stack([left, right], axis=1)
+          vo = np.zeros_like(t)
+          mask = (t >= 2.0) & (t < 4.5)
+          vo[mask] = 0.22 * np.sin(2 * np.pi * 180 * t[mask])
+
+          with tempfile.TemporaryDirectory() as td:
+              td = Path(td)
+              m_wav, v_wav, out_wav = td / "music.wav", td / "vo.wav", td / "mix.wav"
+              with wave.open(str(m_wav), "wb") as wf:
+                  wf.setnchannels(2); wf.setsampwidth(2); wf.setframerate(sr)
+                  wf.writeframes((music * 32767).astype(np.int16).tobytes())
+              with wave.open(str(v_wav), "wb") as wf:
+                  wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(sr)
+                  wf.writeframes((vo * 32767).astype(np.int16).tobytes())
+
+              subprocess.run(
+                  ["bash", "constitution/patches_v2.2/r02_ducking.sh", str(m_wav), str(v_wav), str(out_wav)],
+                  check=True,
+              )
+              probe = json.loads(subprocess.check_output([
+                  "ffprobe", "-v", "error", "-select_streams", "a:0",
+                  "-show_entries", "stream=channels,sample_rate", "-of", "json", str(out_wav)
+              ]))
+              st = probe["streams"][0]
+              assert int(st["channels"]) == 2, f"Expected stereo, got {st}"
+              assert int(st["sample_rate"]) == 48000, f"Expected 48kHz, got {st}"
+              with wave.open(str(out_wav), "rb") as wf:
+                  arr = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
+              arr = arr.reshape(-1, 2)
+              lr_diff_db = 20 * np.log10(np.sqrt(np.mean((arr[:, 0] - arr[:, 1]) ** 2)) + 1e-12)
+              assert lr_diff_db > -60.0, f"Stereo collapsed: L-R diff {lr_diff_db:.2f} dBFS"
+              print(f"R-02 CI PASS: channels=2, sr=48000, L-R diff={lr_diff_db:.2f} dBFS")
+          PY
+
+      - name: Install & Verify Rhubarb Lip Sync v1.14.0 (Long-Form CI)
+        run: |
+          set -euo pipefail
+          RHUBARB_VER="1.14.0"
+          curl -fsSL -o /tmp/rhubarb.zip \
+            "https://github.com/DanielSWolf/rhubarb-lip-sync/releases/download/v${RHUBARB_VER}/Rhubarb-Lip-Sync-${RHUBARB_VER}-Linux.zip"
+          unzip -qo /tmp/rhubarb.zip -d /tmp/rhubarb_install
+          sudo install -m 0755 "/tmp/rhubarb_install/Rhubarb-Lip-Sync-${RHUBARB_VER}-Linux/rhubarb" /usr/local/bin/rhubarb
+          sudo cp -r "/tmp/rhubarb_install/Rhubarb-Lip-Sync-${RHUBARB_VER}-Linux/res" /usr/local/bin/res
+          rhubarb --version
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i "sine=frequency=440:duration=2" -ac 1 -ar 48000 -c:a pcm_s16le /tmp/rhubarb_test_2s.wav
+          rhubarb -r pocketSphinx --extendedShapes GHX -f json -o /tmp/rhubarb_test_2s.json /tmp/rhubarb_test_2s.wav
+          python3 -c 'import json; d=json.load(open("/tmp/rhubarb_test_2s.json")); assert len(d["mouthCues"]) >= 1; print("Rhubarb CI PASS:", len(d["mouthCues"]), "cues")'
+          python3 constitution/patches_v2.2/r07_rhubarb_and_rms_fallback.py /tmp/rhubarb_test_2s.wav /tmp/r07_out.json
