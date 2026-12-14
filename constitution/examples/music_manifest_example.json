@@ -1,0 +1,34 @@
+{
+  "schema_version": "2.2.0",
+  "tracks": [
+    {
+      "track_id": "mus_chamber_01",
+      "path": "audio/music/chamber_01.wav",
+      "source": "YouTube Audio Library",
+      "license": "YT_AUDIO_LIB_NO_ATTR",
+      "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "unlisted_check_status": "NO_ISSUES_FOUND",
+      "receipt_ref": "receipts/mus_chamber_01.txt"
+    }
+  ],
+  "sfx": [
+    {
+      "sfx_id": "sfx_001",
+      "path": "sfx/pen_scratch.wav",
+      "source": "CC0 Foley Archive",
+      "license": "CC0",
+      "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+      "unlisted_check_status": "NO_ISSUES_FOUND",
+      "receipt_ref": "receipts/sfx_pen_scratch.txt"
+    },
+    {
+      "sfx_id": "sfx_002",
+      "path": "sfx/metal_creak.wav",
+      "source": "CC0 Foley Archive",
+      "license": "CC0",
+      "sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "unlisted_check_status": "NO_ISSUES_FOUND",
+      "receipt_ref": "receipts/sfx_metal_creak.txt"
+    }
+  ]
+}

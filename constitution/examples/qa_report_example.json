@@ -1,0 +1,17 @@
+{
+  "schema_version": "2.2.0",
+  "project_id": "R4-012",
+  "mp4_path": "out/R4-012_final.mp4",
+  "ffmpeg_version": "5.1.9-0+deb12u1",
+  "overall_status": "PASS",
+  "gates": {
+    "QA-01": {"status": "PASS", "av_delta_ms": 0.0, "pts_delta_ms": 0.0, "errors": []},
+    "QA-02": {"status": "PASS", "I_lufs": -14.1, "TP_dbtp": -1.8, "LRA_lu": 6.4, "errors": []},
+    "QA-03": {"status": "PASS", "gaps": [], "errors": []},
+    "QA-04": {"status": "PASS", "blacks": [], "freezes": [], "errors": []},
+    "QA-05": {"status": "PASS", "errors": []},
+    "QA-06": {"status": "PASS", "errors": []},
+    "QA-07": {"status": "PASS", "proof_sheets": ["out/proof_sheet_01.jpg"]}
+  },
+  "proof_sheets": ["out/proof_sheet_01.jpg"]
+}

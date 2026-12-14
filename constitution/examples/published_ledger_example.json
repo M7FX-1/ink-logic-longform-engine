@@ -1,0 +1,12 @@
+[
+  {
+    "project_id": "R4-011",
+    "published_at": "2026-12-10T18:00:00Z",
+    "profile": "longform_16x9",
+    "hook_archetype": "counterintuitive_stat",
+    "opening_fx": "ink_draw_reveal",
+    "opening_30_words": "In eighteen eighty four a clockmaker in Greenwich argued that railroad timetables would collapse unless every city abandoned local solar noon and adopted standardized time zones across continents.",
+    "hero_asset_ids": ["prop_chronometer_brass_front_v1"],
+    "music_track_id": "mus_strings_04"
+  }
+]
