@@ -334,6 +334,75 @@ def _apply_reveal_zoom_bgr(bgr: np.ndarray, reveal_u: float) -> np.ndarray:
     return cv2.warpAffine(bgr, mat, (iw, ih), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
 
+GROUNDED_STATIC_ALLOWED_PRESETS: frozenset[str] = frozenset(
+    {"none", "impact_micro_shake", "draw_on", "cel_overlay"}
+)
+
+
+def layer_in_scene_movers(scene: dict[str, Any], layer: dict[str, Any]) -> bool:
+    """Return True if scene has no explicit movers list, or if layer matches an entry in scene['movers']."""
+    movers = scene.get("movers")
+    if not isinstance(movers, list):
+        return True
+    mover_set = {str(m).strip() for m in movers if str(m).strip()}
+    if not mover_set:
+        return False
+    candidates: set[str] = set()
+    for key in ("id", "layer_id", "asset_ref", "image_ref"):
+        val = str(layer.get(key) or "").strip()
+        if val:
+            candidates.add(val)
+            base = val.rsplit("/", 1)[-1]
+            if base:
+                candidates.add(base)
+    return bool(candidates & mover_set)
+
+
+def resolve_layer_motion_preset(scene: dict[str, Any], layer: dict[str, Any]) -> str:
+    """Resolve effective layer motion_preset honoring camera_only, explicit movers, and GROUNDED_STATIC."""
+    preset = str(layer.get("motion_preset") or "none").strip().lower() or "none"
+    if bool(scene.get("camera_only", False)):
+        return "none"
+    if isinstance(scene.get("movers"), list) and not layer_in_scene_movers(scene, layer):
+        return "none"
+    physics_class = str(layer.get("physics_class") or "").strip().upper()
+    if physics_class == "GROUNDED_STATIC" and preset not in GROUNDED_STATIC_ALLOWED_PRESETS:
+        return "none"
+    return preset
+
+
+def resolve_layer_facing_motion(
+    motion_preset: str,
+    facing_dir: str = "none",
+    travel_dir: str = "none",
+    flippable: bool = True,
+    reverse_motion: bool = False,
+) -> tuple[float, bool]:
+    """Resolve (dir_sign, mirror_sprite_x) for directional motion presets (sail_forward, fly_across)."""
+    preset = str(motion_preset or "none").strip().lower()
+    if preset not in ("sail_forward", "fly_across"):
+        return 1.0, False
+
+    fdir = str(facing_dir or "none").strip().lower()
+    tdir = str(travel_dir or "none").strip().lower()
+    can_flip = bool(flippable)
+    rev = bool(reverse_motion)
+
+    if tdir in ("left", "right"):
+        dir_sign = -1.0 if tdir == "left" else 1.0
+        mirror_sprite_x = False
+        if not rev and can_flip:
+            if (tdir == "left" and fdir == "right") or (tdir == "right" and fdir == "left"):
+                mirror_sprite_x = True
+        return dir_sign, mirror_sprite_x
+
+    if fdir == "left":
+        return (1.0 if rev else -1.0), False
+    if fdir == "right":
+        return (-1.0 if rev else 1.0), False
+    return (-1.0 if rev else 1.0), False
+
+
 def compute_parallax_layer_transform(
     cam: CameraState,
     depth_z: float,
@@ -345,6 +414,10 @@ def compute_parallax_layer_transform(
     seed: int = 0,
     u: float | None = None,
     dt: float = 3.6,
+    facing_dir: str = "none",
+    travel_dir: str = "none",
+    flippable: bool = True,
+    reverse_motion: bool = False,
 ) -> tuple[float, float, float, float]:
     """Compute (dx_px, dy_px, zoom, angle_deg) for a 2.5D parallax layer at depth_z in [0.0, 1.4].
 
@@ -370,18 +443,25 @@ def compute_parallax_layer_transform(
     phase = (abs(int(seed)) % 100) * 0.0628
     u_prog = max(0.0, min(1.0, float(u) if u is not None else (max(0.0, float(t_s)) / max(0.1, float(dt)))))
     e_prog = ease_in_out_cubic(u_prog)
+    dir_sign, _mirror_x = resolve_layer_facing_motion(
+        preset,
+        facing_dir=facing_dir,
+        travel_dir=travel_dir,
+        flippable=flippable,
+        reverse_motion=reverse_motion,
+    )
 
     if preset == "fly_across":
         # Bold traversal [-140px .. +160px] (300px span), altitude arc +-28px, banking roll -2.5 -> +1.5 deg, scale 0.94 -> 1.07
-        dx += -140.0 + 300.0 * e_prog
+        dx += dir_sign * (-140.0 + 300.0 * e_prog)
         dy += -28.0 * math.sin(math.pi * u_prog)
-        angle_deg += -2.5 + 4.0 * e_prog
+        angle_deg += dir_sign * (-2.5 + 4.0 * e_prog)
         layer_zoom *= 0.94 + 0.13 * e_prog
     elif preset == "sail_forward":
         # Smooth grounded maritime glide [-95px .. +115px], gentle waterline heave +-9px, subtle hull roll +-1.4 deg, scale 0.98 -> 1.06
-        dx += -95.0 + 210.0 * e_prog
+        dx += dir_sign * (-95.0 + 210.0 * e_prog)
         dy += 9.0 * math.sin(2.0 * math.pi * 0.40 * t_s + phase)
-        angle_deg += 1.4 * math.sin(2.0 * math.pi * 0.30 * t_s + phase + 0.3)
+        angle_deg += dir_sign * (1.4 * math.sin(2.0 * math.pi * 0.30 * t_s + phase + 0.3))
         layer_zoom *= 0.98 + 0.08 * e_prog
     elif preset == "rope_pull":
         # Rhythmic Anticipation -> Pull -> Hold horizontal haul across [-90px .. +90px]
@@ -886,7 +966,20 @@ def _render_scene_frame(
         default_z = {"bg": 0.25, "distant": 0.25, "mid": 0.60, "midground": 0.60, "subject": 0.95, "fg": 1.25, "foreground": 1.25}.get(role, 0.65)
         depth_z = float(layer.get("depth_z", default_z))
         is_bg_layer = role in ("bg", "distant") or (l_idx == 0 and depth_z <= 0.35)
-        motion_preset = str(layer.get("motion_preset") or "none")
+        motion_preset = resolve_layer_motion_preset(scene, layer)
+        facing_dir = str(layer.get("facing_dir") or "none")
+        travel_dir = str(layer.get("travel_dir") or "none")
+        flippable = bool(layer.get("flippable", True))
+        reverse_motion = bool(layer.get("reverse_motion", False))
+        _dir_sign, mirror_sprite_x = resolve_layer_facing_motion(
+            motion_preset,
+            facing_dir=facing_dir,
+            travel_dir=travel_dir,
+            flippable=flippable,
+            reverse_motion=reverse_motion,
+        )
+        if mirror_sprite_x:
+            rgba = np.ascontiguousarray(rgba[:, ::-1, :])
         dx, dy, lz, ang = compute_parallax_layer_transform(
             cam,
             depth_z,
@@ -898,6 +991,10 @@ def _render_scene_frame(
             seed=seed + l_idx * 19,
             u=u_layer,
             dt=dt_layer,
+            facing_dir=facing_dir,
+            travel_dir=travel_dir,
+            flippable=flippable,
+            reverse_motion=reverse_motion,
         )
         alpha_val = float(layer.get("opacity", layer.get("alpha", 1.0)))
         user_scale = float(layer.get("scale", 1.0))
@@ -978,14 +1075,32 @@ def _render_scene_frame(
                     )
 
     def draw_mid(c, t_u: float) -> None:
-        # Procedural chapter cards, counters, timelines, and map traces ONLY render on clean parchment
+        # Chapter cards MUST always render typography regardless of has_bg_image so they never appear blank.
+        if layout == "chapter_card_editorial":
+            ch_num = (
+                str(
+                    vdata.get("chapter_num")
+                    or scene.get("chapter_num")
+                    or scene.get("chapter_id")
+                    or "CHAPTER"
+                ).strip()
+                or "CHAPTER"
+            )
+            ch_title = (
+                str(
+                    vdata.get("title")
+                    or scene.get("title")
+                    or scene.get("chapter_title")
+                    or title_text
+                    or scene_id.replace("_", " ").title()
+                ).strip()
+                or "Chapter"
+            )
+            render_chapter_card(c, t_u, ch_num, ch_title[:40])
+        # Procedural counters, timelines, and map traces ONLY render on clean parchment
         # (when has_bg_image is False), never clobbering full-bleed Nano Banana illustrations.
-        if not has_bg_image:
-            if layout == "chapter_card_editorial":
-                ch_num = str(vdata.get("chapter_num") or "CHAPTER")
-                ch_title = str(vdata.get("title") or title_text)
-                render_chapter_card(c, t_u, ch_num, ch_title[:40])
-            elif layout == "counter_callout_focus":
+        elif not has_bg_image:
+            if layout == "counter_callout_focus":
                 render_editorial_counter(
                     c,
                     t_u,
@@ -1223,10 +1338,14 @@ def _render_scene_frame(
             draw_typo(canvas, u)
             for l_idx, ly in front_layers:
                 _draw_v5_parallax_layer(canvas, ly, l_idx)
+            if layout == "chapter_card_editorial":
+                draw_mid(canvas, u)
             draw_hero(canvas, u)
         else:
             for l_idx, ly in enumerate(raw_parallax_layers):
                 _draw_v5_parallax_layer(canvas, ly, l_idx)
+            if layout == "chapter_card_editorial":
+                draw_mid(canvas, u)
             draw_hero(canvas, u)
             draw_typo(canvas, u)
         return
