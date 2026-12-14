@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ink-and-logic.local/schemas/music_manifest.schema.json",
+  "title": "Ink & Logic Music & SFX Manifest (v2.2.0)",
+  "type": "object",
+  "required": ["schema_version", "tracks", "sfx"],
+  "properties": {
+    "schema_version": { "type": "string", "pattern": "^2\\.2\\.\\d+$" },
+    "tracks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "track_id",
+          "path",
+          "source",
+          "license",
+          "sha256",
+          "unlisted_check_status",
+          "receipt_ref"
+        ],
+        "properties": {
+          "track_id": { "type": "string", "minLength": 1 },
+          "path": { "type": "string", "minLength": 1 },
+          "source": { "type": "string", "minLength": 1 },
+          "license": { "type": "string", "enum": ["YT_AUDIO_LIB_NO_ATTR", "CC0"] },
+          "sha256": { "type": "string", "minLength": 6 },
+          "unlisted_check_status": { "type": "string", "const": "NO_ISSUES_FOUND" },
+          "receipt_ref": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "sfx": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "sfx_id",
+          "path",
+          "source",
+          "license",
+          "sha256",
+          "unlisted_check_status",
+          "receipt_ref"
+        ],
+        "properties": {
+          "sfx_id": { "type": "string", "minLength": 1 },
+          "path": { "type": "string", "minLength": 1 },
+          "source": { "type": "string", "minLength": 1 },
+          "license": { "type": "string", "enum": ["YT_AUDIO_LIB_NO_ATTR", "CC0"] },
+          "sha256": { "type": "string", "minLength": 6 },
+          "unlisted_check_status": { "type": "string", "const": "NO_ISSUES_FOUND" },
+          "receipt_ref": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}

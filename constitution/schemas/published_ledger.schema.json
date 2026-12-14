@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ink-and-logic.local/schemas/published_ledger.schema.json",
+  "title": "Ink & Logic Published Ledger (v2.2.0)",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "required": [
+      "project_id",
+      "published_at",
+      "profile",
+      "hook_archetype",
+      "opening_fx",
+      "opening_30_words",
+      "hero_asset_ids",
+      "music_track_id"
+    ],
+    "properties": {
+      "project_id": { "type": "string", "minLength": 1 },
+      "published_at": { "type": "string", "format": "date-time" },
+      "profile": { "type": "string", "enum": ["longform_16x9", "shorts_9x16"] },
+      "hook_archetype": {
+        "type": "string",
+        "enum": [
+          "paradox_question",
+          "counterintuitive_stat",
+          "visual_myth_bust",
+          "micro_mystery_zoom",
+          "before_after_shock"
+        ]
+      },
+      "opening_fx": {
+        "type": "string",
+        "enum": [
+          "hard_cut_reveal",
+          "ink_draw_reveal",
+          "whip_pan_in",
+          "zoom_through_in"
+        ]
+      },
+      "opening_30_words": { "type": "string", "minLength": 1 },
+      "hero_asset_ids": {
+        "type": "array",
+        "items": { "type": "string", "minLength": 1 }
+      },
+      "music_track_id": { "type": ["string", "null"] }
+    }
+  }
+}

@@ -83,3 +83,9 @@ credentials*.json
 client_secret*.json
 service_account*.json
 token*.json
+
+# Allow bundled OFL caption font (Constitution v2.2.0)
+!assets/
+assets/*
+!assets/fonts/
+!assets/fonts/Poppins-Bold.ttf

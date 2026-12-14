@@ -1,0 +1,31 @@
+{
+  "schema_version": "2.2.0",
+  "project_id": "R4-012",
+  "profile": "longform_16x9",
+  "engine_commit_sha": "a1b2c3d4e5f6",
+  "status": "READY",
+  "master_audio": {
+    "path": "audio/master_48k.wav",
+    "sha256": "a3f5c8e1d9b240671234567890abcdef1234567890abcdef1234567890abcdef",
+    "duration_s": 20.0,
+    "total_frames": 600
+  },
+  "asset_hashes": {
+    "assets/bg_hangar_1954_v1.png": "1111111111111111111111111111111111111111111111111111111111111111",
+    "assets/fonts/Poppins-Bold.ttf": "2222222222222222222222222222222222222222222222222222222222222222"
+  },
+  "chunks": [
+    {"chunk_id": "chunk_00", "scene_ids": ["sc_001", "sc_002"], "start_frame": 0, "end_frame": 210, "chunk_hash": "5f90d2f20c73"},
+    {"chunk_id": "chunk_01", "scene_ids": ["sc_003", "sc_004"], "start_frame": 210, "end_frame": 420, "chunk_hash": "8a12e4b91d44"},
+    {"chunk_id": "chunk_02", "scene_ids": ["sc_005"], "start_frame": 420, "end_frame": 480, "chunk_hash": "3c77f9a02e11"},
+    {"chunk_id": "chunk_03", "scene_ids": ["sc_006"], "start_frame": 480, "end_frame": 600, "chunk_hash": "9e04c1d88a22"}
+  ],
+  "qa_prechecks": {
+    "R-14": "PASS",
+    "R-12": "PASS",
+    "R-22": "PASS",
+    "R-23": "PASS",
+    "R-26": "PASS"
+  },
+  "errors": []
+}

@@ -1,0 +1,14 @@
+{
+  "schema_version": "2.2.0",
+  "ticket_id": "FT-R4-012-001",
+  "project_id": "R4-012",
+  "tier": 1,
+  "gate_id": "QA-06",
+  "scene_id": "sc_003",
+  "asset_id": "prop_window_square_front_v1",
+  "retry_count": 1,
+  "max_retries": 2,
+  "issue": "white alpha halo (halo_score=0.636 > 0.55, interior=0.220 < 0.35)",
+  "recommended_action": "Run R-13 decontaminate_white_matte(erode_1px=True) and re-run QA-06",
+  "status": "OPEN"
+}
