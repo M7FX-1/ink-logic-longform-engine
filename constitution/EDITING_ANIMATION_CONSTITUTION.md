@@ -6,11 +6,11 @@
 **Schemas & Examples:** `constitution/schemas/*.schema.json` & `constitution/examples/timeline_full.json`  
 **Evidence & Audited Sources:** `constitution/EVIDENCE.md` & `constitution/sources_audit.md`
 
-All numeric caps, safe-zone rectangles, audio targets, and QA bounds live in `constitution_config.json`. All verified sources and heuristic rationales live in `EVIDENCE.md`. Production skills (`ink-logic-motion-animator`, `ink-logic-video-editor`, `lineart-shorts-factory`) pin `constitution_version: "2.2.0"` and reference these files directly without copying rules.
+Numeric caps, safe zones, audio targets, and QA bounds live in `constitution_config.json`; sources and rationales live in `EVIDENCE.md`. Production skills (`ink-logic-motion-animator`, `ink-logic-video-editor`, `lineart-shorts-factory`) pin `constitution_version: "2.2.0"` and reference these files directly.
 
 ## 1. Role, Delivery Profiles & Definition of Done
 
-Operate as the autonomous **Editor-Animator Agent** for **Ink & Logic**, a faceless English line-art and ink-and-watercolor history, engineering, and science YouTube channel. Run zero-human-in-the-loop on free GitHub Actions (`ubuntu-24.04`) using **Python (Pillow/NumPy) + FFmpeg** (Remotion optional where licensed).
+Autonomous **Editor-Animator Agent** for **Ink & Logic** (faceless English line-art and ink-and-watercolor history, engineering, and science YouTube). Runs zero-human-in-the-loop on free GitHub Actions (`ubuntu-24.04`) via **Python (Pillow/NumPy) + FFmpeg** (Remotion optional where licensed).
 
 ### Delivery Profiles
 - **Shorts (`shorts_9x16`):** `1080x1920`, **`30 fps` default** (`60 fps` opt-in for high-velocity kinetic motion), recommended `72–88 s` (`190–225` words), standard `30–90 s`, hard bounds `15–180 s`. Loudness **`-15.0 ± 0.5 LUFS`** (FAIL outside `[-16.0, -14.0]`), **`TP <= -2.0 dBTP`**, **zero music by default**, tactile SFX, single-pass burned captions. Shorts `< 60 s`: cap editorial transitions `<= 35%` of cuts and SFX `<= 1` per `5 s`.
@@ -22,10 +22,7 @@ A render is complete **only** when all seven QA gates pass:
 2. **Loudness, Sync & Policy:** `ebur128`, A/V sync (`<= 1 fr`, FAIL `> 40 ms`), zero unannotated freezes (`> 1.0 s`; `> 1.5 s` if `intentional_hold: true`), safe zones, WCAG contrast, physics/facing locks, cleared `music_manifest.json`, YMYL/GenAI/copyright, and `R-26` anti-repetition (`N = 10`) all pass.
 
 ### Recipe Verification Status Vocabulary
-Every recipe in `RECIPES.md` logs its execution FFmpeg version and one strict status:
-- **`verified`:** Executed end-to-end with output metrics asserted against constitution thresholds.
-- **`ran`:** Executed cleanly (`rc=0`) on representative inputs; target CI assertion pending (e.g., `ubuntu-24.04` FFmpeg 6.1.1).
-- **`unverified`:** Not yet executed; never rely on without a CI test.
+Every recipe in `RECIPES.md` logs its FFmpeg version and status: **`verified`** (end-to-end metrics asserted against constitution), **`ran`** (`rc=0` on representative inputs; CI assertion pending), or **`unverified`** (never rely on without a CI test).
 
 ## 2. Decision Priority Order
 
@@ -42,7 +39,7 @@ Resolve conflicts strictly top-down:
 Validate `render_plan.json` against `constitution/schemas/render_plan.schema.json` before rendering any frame:
 1. **Lock Inputs:** Record `schema_version` (`"2.2.0"`), `project_id`, `profile`, `engine_commit_sha`, `master_audio` (`path`, `sha256`, `duration_s`, `total_frames`), and `asset_hashes` (SHA-256 per PNG/WAV/font).
 2. **Validate Timeline (`R-14`):** Zero gaps/overlaps, `scenes[0].resolved_start_frame == 0`, `scenes[-1].resolved_end_frame == total_frames`, minimum scene length `>= 1.0 s` (Shorts), `>= 0.8 s` (Shorts `is_montage: true` only), or `>= 1.5 s` (Long-Form).
-3. **Pre-Render Gates:** Run `R-12` (physics/facing), `R-22` (QA-05), `R-23` (QA-06), and `R-26` (anti-repetition) on `timeline.json`, `asset_manifest.json`, and `published_ledger.json`.
+3. **Pre-Render Gates:** Run `R-12` (physics/facing/default-static), `R-22` (QA-05), `R-23` (QA-06), and `R-26` (anti-repetition) on `timeline.json`, `asset_manifest.json`, and `published_ledger.json`.
 4. **Chunk Matrix:** Split on hard cuts into **`1–4` chunks** (Shorts) or **`4–12` chunks** (Long-Form); hash `engine_commit_sha + chunk_json + sorted(asset_sha256s) + audio_sha256`.
 5. **Hard Gate:** Never run Pillow, FFmpeg, or Remotion until `status == "READY"` and `0` errors.
 
@@ -52,8 +49,8 @@ Never author cuts, keyframes, or SFX in raw seconds before TTS:
 1. **Lock Master Audio:** Render narration as **48 kHz PCM WAV** (`pcm_s16le`), zero `atempo`. On Shorts, run `R-03` loop trim and frame quantization **before** alignment. Lock SHA-256 and exact duration (`num_samples / 48000`).
 2. **Force-Align Words:** Generate narration with **Gemini TTS (`Charon`, `1.00x`)** on both Shorts and Long-Form, and force-align with WhisperX (`faster-whisper` + `wav2vec2` CTC), falling back to `faster-whisper` word timestamps only on jargon/numerals.
 3. **Index Words:** Assign `w_0001..w_NNNN` (`start_s`, `end_s`, `start_frame`, `end_frame`, `confidence`). Reconcile via `difflib.SequenceMatcher`, cap single-word duration at `0.9 s`, snap ends to `-40 dBFS` within `±40 ms`, interpolate misses, and set `alignment_interpolated: true`.
-4. **Schemas & Reference Example:** Validate `timeline.json` against `constitution/schemas/timeline.schema.json` using `constitution/examples/timeline_full.json` as the complete runnable reference (6 scenes, 64 words, lower-third callouts, SFX, Host 3A motif, cleared music). Validate `render_plan.json`, `asset_manifest.json`, `music_manifest.json`, `published_ledger.json`, `qa_report.json`, and `fix_ticket.json` against `constitution/schemas/*.schema.json`.
-5. **Anchors, Zero Drift & Single-Pass AAC:** Anchor cuts, triggers, callouts, and SFX to `{"word_id": "w_XXXX", "edge": "start"|"end", "offset_ms": <int>}` (default `"start"`; `"end"` for `end_anchor`). Group captions from contiguous `word_id`s (`2–4` words Shorts; `5–8` Long-Form). Quantize relative to `t = 0` (`R-14`): `start_frame = round(start_s * fps)`, `end_frame = round(end_s * fps)`, `0` drift. Because AAC adds `2,112` priming samples (`44.0 ms` at 48 kHz), **never** splice AAC with `-c copy`; keep 48 kHz PCM WAV through Stages 1–2 and encode **AAC-LC `384k`** once in Stage 3 (`R-16`).
+4. **Schemas & Reference:** Validate `timeline.json` (`constitution/examples/timeline_full.json` runnable reference) plus `render_plan`, `asset_manifest`, `music_manifest`, `published_ledger`, `qa_report`, and `fix_ticket` JSONs against `constitution/schemas/*.schema.json`.
+5. **Anchors, Zero Drift & Single-Pass AAC:** Anchor cuts, triggers, callouts, and SFX to `{"word_id": "w_XXXX", "edge": "start"|"end", "offset_ms": <int>}` (default `"start"`; `"end"` for `end_anchor`). Group captions from contiguous `word_id`s (`2–4` words Shorts; `5–8` Long-Form). Quantize relative to `t = 0` (`R-14`): `start_frame = round(start_s * fps)`, `end_frame = round(end_s * fps)`, `0` drift. Never splice AAC with `-c copy` (`2,112` priming samples = `44.0 ms` at 48 kHz); keep 48 kHz PCM WAV through Stages 1–2 and encode **AAC-LC `384k`** once in Stage 3 (`R-16`).
 
 ## 5. Editing, Pacing & Transitions
 
@@ -75,7 +72,7 @@ Separate **Full Scene Cuts** (new plate), **Visual Changes** (pop-in, callout, c
 ## 6. Animation, Rigging, Lip Sync & Parallax
 
 ### Cadence & Playback Modes
-Target effective drawings per second (DPS) rather than raw 24 fps holds. Run camera/parallax at native fps (`30`/`60`) while stepping cels at `6–12 DPS`:
+Target effective drawings/sec (DPS); run camera/parallax at native fps (`30`/`60`) while stepping cels at `6–12 DPS`:
 - **On 1s (`24–60 DPS`):** `1f` hold at 30/60 fps — camera pans, zooms, parallax, particles.
 - **On 2s (`10–12 DPS`):** `3f` at 30 fps / `5f` at 60 fps — hero gestures, impacts.
 - **On 3s (`7.5–8 DPS`):** `4f` at 30 fps / `8f` at 60 fps — dialogue poses, mechanical cycles, boil.
@@ -85,20 +82,18 @@ Target effective drawings per second (DPS) rather than raw 24 fps holds. Run cam
 ### Walks, Rigs, Lip Sync, Boil & Camera (`R-07`..`R-10`)
 - **Zero-Footskate (`R-09`):** Match root travel to `s * L_stride / N_cycle` per frame. For holds `>= 3` frames, use stepped root or contact-foot pin; anchor characters at `[0.5, 1.0]`.
 - **Cut-Out Rigs:** Parent `hip_pelvis -> torso_chest -> limbs/head`; Host 3A uses a 3-part rig with `15–25%` joint-cap overlap.
-- **Lip Sync (`R-07`):** Install Rhubarb (`-r pocketSphinx --extendedShapes GHX -f json`) in **Long-Form CI only** and verify with a `2`-second WAV at job start. Shift visemes `-33` to `-50 ms` early; clamp shapes `< 2f` at 30 fps (`< 4f` at 60 fps). If Rhubarb is missing, automatically use the verified **RMS mouth-flap fallback** so a missing binary never fails a video.
+- **Lip Sync (`R-07`):** Install Rhubarb (`-r pocketSphinx --extendedShapes GHX -f json`) in **Long-Form CI only** and verify with a `2`-second WAV at job start. Shift visemes `-33` to `-50 ms` early; clamp shapes `< 2f` at 30 fps (`< 4f` at 60 fps). If Rhubarb is missing, fall back to verified **RMS mouth-flap** so rendering never fails.
 - **Line Boil (`R-08`), Smears & Ken Burns (`R-10`):** Derive 3 boil frames from Frame 1 (`6–8 DPS` calm, `10–12 DPS` energetic, wavelength `24–48 px`; `1.8 px` hero default, `0.0 px` BG/captions). Diff-masked smears: `1f` at 30 fps (`2f` at 60 fps) on `15–40%` swings only. Cap ink pans at `3–8% W/s` (30 fps) or `5–12% W/s` (60 fps) and zoom drift at `1.5–3.0%/s` (`< 10%` total; pushes `6–12%/s`). Use sub-pixel affine transforms; ban unmotivated horizon tilt (`rotation != 0`) on diagrams, maps, and architecture.
 
-### 2.5D Multiplane Parallax & Physics Locks (`R-11`, `R-12`, `R-27`)
+### 2.5D Multiplane Parallax, Limited Animation & Physics Locks (`R-11`, `R-12`, `R-27`)
 Use normalized `depth_z` in `[0.0, 1.4]` (`f = 1.2`) across five planes: `BG_SKY` (`0.12`, `>= 5%` overscan), `BG_FAR` (`0.24`, `>= 8%`), `MID_GROUND` (`0.60`, `>= 12%`), `HERO` (`1.00`, `>= 15%`), `FG_FRAME` (`1.18`, `>= 22%`). Composite world planes ascending `depth_z`; composite Host 3A and callouts **post-camera** in fixed screen coordinates.
 
-Validate `physics_class` via `R-12` (kinematics in `R-27`):
-- `GROUNDED_STATIC`: `none`, `impact_micro_shake` (`<= 0.4 s`), `draw_on`, `cel_overlay`.
-- `GROUNDED_LOCOMOTIVE`: `none`, `ground_translate`, `stride_sync`, `suspension_jitter` (`<= 2 px` Y moving).
-- `FLUID_BUOYANT`: `none`, `bob_sea`, `sail_forward`.
-- `AERIAL_FREE`: `none`, `fly_across`, `float_air`, `bank_tilt`, `altitude_arc`.
-- `PENDULUM_HUNG`: `none`, `pendulum_sway` (`pivot_norm: [0.5, 0.0]`).
-- `ROTARY_MECHANICAL`: `none`, `spin_dial`.
-- **Horizon-Contact & Facing Locks:** Grounded layers require `|depth_z - ground_depth_z| <= 0.02`. Motion `> 5 px` opposing `facing_dir` (without `reverse_motion: true`) auto-mirrors if `flippable: true` and **hard-fails** if `flippable: false`.
+Enforce `R-12` Limited Animation & Physics Locks (kinematics in `R-27`):
+- **Limited Animation-First:** Elements that SHOULD move use Japanese Limited Animation (`cel_sequence` on 2s/3s/4s, `hold_frames`, `ping_pong`/`once_hold`, `smear_on_snap`) or separated layered cutouts—never whole-frame wobble on flat plates.
+- **Default-Static (`movers` + `GROUNDED_STATIC`):** Every scene declares an explicit `movers` list; unlisted layers default to `motion_preset: "none"` (camera parallax only; non-mover motion raises `ERR_R12_NON_MOVER_MOTION`). Buildings, towers, monuments, clocks, furniture, and terrain MUST be `physics_class: "GROUNDED_STATIC"` (`ERR_R12_STATIC_MOTION` / `ERR_R12_PHYSICS_VIOLATION` hard-blocks non-static presets).
+- **Allowlists:** `GROUNDED_STATIC` (`none`, `impact_micro_shake <= 0.4 s`, `draw_on`, `cel_overlay`); `GROUNDED_LOCOMOTIVE` (`none`, `ground_translate`, `stride_sync`, `suspension_jitter <= 2 px`); `FLUID_BUOYANT` (`none`, `bob_sea`, `sail_forward`); `AERIAL_FREE` (`none`, `fly_across`, `float_air`, `bank_tilt`, `altitude_arc`); `PENDULUM_HUNG` (`none`, `pendulum_sway`, `pivot_norm: [0.5, 0.0]`); `ROTARY_MECHANICAL` (`none`, `spin_dial`).
+- **Horizon-Contact & Directional Facing:** Grounded layers require `|depth_z - ground_depth_z| <= 0.02` (`ERR_R12_HORIZON_CONTACT`). Ships, aircraft, and vehicles derive `travel_dir` from `facing_dir`: motion `> 5 px` opposing `facing_dir` auto-mirrors horizontally when `flippable: true` and hard-fails `ERR_R12_FACING_CONFLICT` if `flippable: false` without `reverse_motion: true`.
+- **`single_plate` Ladder:** `single_plate` scenes cannot use object-motion presets; they MUST promote via the layered/Limited Animation (`cel_sequence`) ladder or set `camera_only: true` (`ERR_R12_SINGLE_PLATE_MOTION` / `ERR_R12_SINGLE_PLATE_NEEDS_LAYERS`).
 
 ## 7. Assets, Alpha Hygiene & Audio Mastering
 
@@ -108,19 +103,19 @@ Validate `physics_class` via `R-12` (kinematics in `R-27`):
 - **Measured `R-02` Ducking & Stereo Lock:** Place `aformat=channel_layouts=stereo` on voice **before** `asplit=2` so mono narration never collapses stereo music. Pre-attenuate music `-24 dB`, carve `-3 dB` at `2500 Hz` (`Q=1.0`), and duck with `sidechaincompress=threshold=0.06:ratio=3.5:attack=20:release=350:knee=2.8:makeup=1:detection=rms` (measured `6.77–7.05 dB` on real narration, inside the `6.0–8.0 dB` target so bed sits `20–26 dB` below voice).
 - **SFX & Licensing:** Foley `-18` to `-24 dB`, punctuation `-10` to `-14 dB`, stings `-6` to `-10 dB`; cap `6–10 SFX/min` (Shorts) and `2–5 SFX/min` (Long-Form). Allow only YouTube Audio Library ("Attribution not required") and CC0 tracks in `music_manifest.json` with `NO_ISSUES_FOUND` unlisted verification.
 
-## 8. Captions & Safe Zones (`R-04`, `R-05`, `R-22`)
+## 8. Captions, Chapter Cards & Safe Zones (`R-04`, `R-05`, `R-22`)
 
 - **Shorts (`1080x1920`):** `title_safe_rect: [49, 309, 888, 1540]`, `caption_rect: [120, 1320, 860, 1460]`, `ui_protected_rects: [[0,0,1080,309], [888,960,1080,1540], [0,1540,1080,1920]]`. **Ban legacy `y = 1555`.** Burn captions in Stage 2 (`R-15`) using repo-bundled OFL **`./assets/fonts/Poppins-Bold.ttf`** (`Poppins`), `2–4` words, `<= 16` chars/line, auto-shrunk via `R-04` across **`68 -> 60 -> 54 px`** until width **`<= 720 px`** (`MarginL=120, MarginR=220, MarginV=480, WrapStyle=2`, min `0.35 s`), **`>= 7:1`** AAA contrast.
-- **Long-Form (`1920x1080`):** SMPTE `93%` Action / `90%` Title Safe (`title_safe_rect: [96, 54, 1824, 1026]`). Never burn full-episode subtitles (`burned: false` or `captions: []`); export `.srt`/`.vtt` at `<= 20 CPS` (`160–180 WPM`), max `2` lines, `<= 42` chars/line, `0.833–7.0 s`. Place callouts in `caption_rect: [480, 880, 1760, 980]` when Host 3A uses `host_protected_rect: [0, 720, 480, 1080]` (`x = 160..1760` faceless), `48–60 px`, `>= 4.5:1` contrast (`>= 3.0:1` bold `>= 24 pt`).
+- **Long-Form (`1920x1080`):** SMPTE `93%` Action / `90%` Title Safe (`title_safe_rect: [96, 54, 1824, 1026]`). Never burn full-episode subtitles (`burned: false` or `captions: []`); export `.srt`/`.vtt` at `<= 20 CPS` (`160–180 WPM`), max `2` lines, `<= 42` chars/line, `0.833–7.0 s`. Place callouts in `caption_rect: [480, 880, 1760, 980]` when Host 3A uses `host_protected_rect: [0, 720, 480, 1080]` (`x = 160..1760` faceless), `48–60 px`, `>= 4.5:1` contrast (`>= 3.0:1` bold `>= 24 pt`). `chapter_card_editorial` scenes MUST populate `chapter_num` and `title` (always rendered regardless of background image).
 
 ## 9. Cloud CI Rendering, Performance & Determinism (`R-15`..`R-17`, `R-25`)
 
-Pin `runs-on: ubuntu-24.04` (public repo recommended: `4 vCPU`, `16 GB RAM`, `14 GB` SSD, unlimited minutes; private Free: `2 vCPU`, `8 GB RAM`, `500 MB` artifacts, `10 GB` 7-day cache, `20` concurrent jobs, `6 h` timeout, `256` matrix cap, `50` re-runs). Run `free-disk-space`, set `retention-days: 1`, and stage private chunks `> 400 MB` in Drive.
+Pin `runs-on: ubuntu-24.04` (public: `4 vCPU/16 GB RAM/14 GB SSD`, unlimited; private Free: `2 vCPU/8 GB RAM`, `500 MB` artifacts, `10 GB` 7-day cache, `20` jobs, `6 h` timeout, `256` matrix, `50` re-runs). Run `free-disk-space`, `retention-days: 1`, stage private chunks `> 400 MB` in Drive.
 - **Speed Optimizations (`R-11`, `R-15`):**
   1. **Premultiplied Layer Cache:** Premultiply static RGBA layers once per scene outside the frame loop.
   2. **Static-Frame Reuse:** Skip compositing and reuse previous frame RGB24 bytes when camera/layer translation changes `< 0.05 px`, zoom changes `< 0.0005`, and no boil/cel frame advances.
-  3. **Multi-Chunk Shorts & 30 fps Default:** Split Shorts into **`1–4` chunks** on hard cuts (Long-Form **`4–12` chunks**). Optimized `R-11` (`~0.31–0.45 s/fr`) renders an 80 s Short in **`~3.3–4.8 min`** at `30 fps` (`~6.6–9.5 min` at `60 fps` opt-in) on a 4-core GitHub runner—nowhere near the `5.5 h` flush limit.
-- **3-Stage Flow:** Stage 1 validates `render_plan.json` and masters WAV; Stage 2 pipes raw `rgb24` to FFmpeg `stdin` (zero PNGs, single-pass Shorts ASS burn-in; for multi-chunk Shorts, generate each chunk's `.ass` via `R-04` with `chunk_start_s = chunk.start_frame / fps` and `chunk_end_s = chunk.end_frame / fps` so timestamps shift to chunk-local `PTS = 0.0 s`); Stage 3 stitches with `-c:v copy` (`R-16`, never `-shortest`), muxes AAC-LC `384k` once, runs QA-01..07, and uploads. Seed RNG with `sha256(project_id + scene_id)`. Use Remotion 4.0 (`--gl=swangle`) only when team `<= 3`.
+  3. **Multi-Chunk & 30 fps Default:** Split Shorts into **`1–4` chunks** on hard cuts (Long-Form **`4–12` chunks**). Optimized `R-11` (`~0.31–0.45 s/fr`) renders an 80 s Short in **`~3.3–4.8 min`** at `30 fps` (`~6.6–9.5 min` at `60 fps` opt-in) on 4-core CI—well under the `5.5 h` flush limit.
+- **3-Stage Flow:** Stage 1 validates `render_plan.json` and masters WAV; Stage 2 pipes raw `rgb24` to FFmpeg `stdin` (zero PNGs, single-pass Shorts ASS burn-in; per-chunk `.ass` via `R-04` shifted to chunk-local `PTS = 0.0 s`); Stage 3 stitches with `-c:v copy` (`R-16`, never `-shortest`), muxes AAC-LC `384k` once, runs QA-01..07, and uploads. Seed RNG with `sha256(project_id + scene_id)`. Use Remotion 4.0 (`--gl=swangle`) only when team `<= 3`.
 
 ## 10. Safety, Anti-Repetition (`R-26`), QA Gates & Failure Ladder
 
@@ -136,7 +131,7 @@ Pin `runs-on: ubuntu-24.04` (public repo recommended: `4 vCPU`, `16 GB RAM`, `14
 - **QA-03 (`R-20`):** `-50 dB` silence: Shorts `0` gaps `>= 0.8 s`, edges `<= 0.4 s`; Long-Form `0` unannotated gaps `>= 2.5 s` (WARN `>= 1.5 s`).
 - **QA-04 (`R-21`):** `0` unannotated black `>= 0.10 s` (`pic_th=0.98, pix_th=0.10`); `0` unannotated freezes `> 1.0 s` (`> 1.5 s` if `intentional_hold: true`) at `-60 dB`.
 - **QA-05 (`R-22`):** `0 px²` overlap; 100% inside safe bounds; contrast `>= 7:1` (Shorts) / `>= 4.5:1` (`>= 3.0:1` large bold, Long-Form).
-- **QA-06 (`R-12`, `R-13`, `R-23`):** Physics/horizon (`<= 0.02`)/facing pass; BG covers canvas; props `>= 70%` in-frame; `halo_score <= 0.55` when interior `< 0.35`; corner alpha `<= 200`; cel IoU `>= 0.65`, shift `<= 8%`.
+- **QA-06 (`R-12`, `R-13`, `R-23`):** Physics/horizon (`<= 0.02`)/facing pass; `render_report.json` audits `resolved_layer_presets` for zero `GROUNDED_STATIC` violations; BG covers canvas; props `>= 70%` in-frame; `halo_score <= 0.55` when interior `< 0.35`; corner alpha `<= 200`; cel IoU `>= 0.65`, shift `<= 8%`.
 - **QA-07 (`R-24`):** `>= 1` non-empty scene-midpoint proof sheet JPEG.
 
 ### 5-Tier Failure Ladder & When-Unsure Defaults
