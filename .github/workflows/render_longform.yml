@@ -50,7 +50,7 @@ jobs:
           cache: "pip"
           cache-dependency-path: "requirements.txt"
 
-      - name: Install system dependencies (ffmpeg, cairo, gl, egl, espeak-ng, unzip)
+      - name: Install system dependencies (ffmpeg, cairo, gl, egl, unzip)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -61,7 +61,6 @@ jobs:
             libgl1 \
             libegl1 \
             libglib2.0-0 \
-            espeak-ng \
             unzip
 
       - name: Cache and install Rhubarb Lip Sync v1.14.0
@@ -85,27 +84,6 @@ jobs:
           RHUBARB_DIR=$(find ~/.local/rhubarb-1.14.0 -maxdepth 2 -name "rhubarb" -type f -exec dirname {} \; | head -n 1)
           echo "$RHUBARB_DIR" >> $GITHUB_PATH
 
-      - name: Cache Kokoro-82M ONNX model weights
-        id: cache_kokoro
-        uses: actions/cache@v4
-        with:
-          path: ~/.local/kokoro
-          key: kokoro-82m-v1.0
-
-      - name: Download Kokoro-82M ONNX weights if cache miss
-        if: steps.cache_kokoro.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p ~/.local/kokoro
-          curl -sSL -o ~/.local/kokoro/kokoro-v1.0.onnx \
-            https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx
-          curl -sSL -o ~/.local/kokoro/voices-v1.0.bin \
-            https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
-
-      - name: Export Kokoro-82M environment paths
-        run: |
-          echo "KOKORO_MODEL_PATH=$HOME/.local/kokoro/kokoro-v1.0.onnx" >> $GITHUB_ENV
-          echo "KOKORO_VOICES_PATH=$HOME/.local/kokoro/voices-v1.0.bin" >> $GITHUB_ENV
-
       - name: Cache faster-whisper models
         id: cache_whisper
         uses: actions/cache@v4
@@ -118,9 +96,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Verify skia-python, pycairo, cv2, ffmpeg, kokoro-onnx, and rhubarb
+      - name: Verify skia-python, pycairo, cv2, ffmpeg, and rhubarb
         run: |
-          python -c "import skia, cairo, cv2, numpy, googleapiclient, kokoro_onnx, soundfile; print('skia:', getattr(skia, '__version__', 'ok'), 'cairo:', cairo.version, 'cv2:', cv2.__version__, 'kokoro_onnx: ok')"
+          python -c "import skia, cairo, cv2, numpy, googleapiclient, soundfile; print('skia:', getattr(skia, '__version__', 'ok'), 'cairo:', cairo.version, 'cv2:', cv2.__version__)"
           ffmpeg -version | sed -n '1,2p'
           rhubarb --version
 
