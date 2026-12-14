@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
+
+from engine.policy.r12_physics import validate_r12_and_limited_animation
 
 ALLOWED_MUSIC_LICENSES = frozenset({"youtube_audio_library", "cc0"})
 
@@ -51,6 +53,8 @@ class PolicyFirewallReport:
     r1_medical_firewall_pass: bool
     music_license_pass: bool
     violations: list[str]
+    r12_physics_pass: bool = True
+    resolved_layer_presets: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _flatten_scenes(spec: dict[str, Any]) -> list[dict[str, Any]]:
@@ -101,7 +105,7 @@ def run_policy_firewall(
     spec: dict[str, Any],
     raise_on_fail: bool = True,
 ) -> PolicyFirewallReport:
-    """Enforce Section 11.2 pre-render monetization & safety guardrails."""
+    """Enforce Section 11.2 pre-render monetization, safety, and R-12 physics guardrails."""
     violations: list[str] = []
     scenes = _flatten_scenes(spec)
     vc = spec.get("variety_constraints", {})
@@ -180,6 +184,11 @@ def run_policy_firewall(
                 f"AI-generated music asset '{aid}' rejected (triggers mandatory GenAI disclosure)"
             )
 
+    # 5. R-12 Physics & Default-Static Limited Animation Gate
+    r12_report = validate_r12_and_limited_animation(spec)
+    if not r12_report.passed:
+        violations.extend(r12_report.violations)
+
     report = PolicyFirewallReport(
         passed=len(violations) == 0,
         distinct_layouts=distinct_layouts,
@@ -187,6 +196,8 @@ def run_policy_firewall(
         r1_medical_firewall_pass=r1_ok,
         music_license_pass=music_ok,
         violations=violations,
+        r12_physics_pass=r12_report.passed,
+        resolved_layer_presets=r12_report.resolved_layer_presets,
     )
     if raise_on_fail and not report.passed:
         raise PolicyFirewallError(violations)

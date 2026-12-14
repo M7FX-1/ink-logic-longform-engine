@@ -14,6 +14,12 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from engine.pipeline.render_chunk import (
+    GROUNDED_STATIC_ALLOWED_PRESETS,
+    layer_in_scene_movers,
+    resolve_layer_facing_motion,
+    resolve_layer_motion_preset,
+)
 from engine.qc.gates import compute_kiv_routing, evaluate_post_render_quality, run_full_qc_gates
 from engine.storage import GoogleDriveStorageBackend, StorageBackend, build_storage_backend
 from engine.transitions.compositor import stitch_with_transitions
@@ -82,6 +88,83 @@ def _aggregate_chunk_profiling(chunk_profiles: list[dict[str, Any]]) -> dict[str
         "ms_per_frame": ms_per_frame,
         "per_chunk": per_chunk,
     }
+
+
+def _collect_resolved_layer_presets(manifest: dict[str, Any]) -> list[dict[str, Any]]:
+    """Inspect manifest scenes/layers and emit resolved motion preset metadata and GROUNDED_STATIC QA flags."""
+    scenes: list[dict[str, Any]] = []
+    for ch in manifest.get("chunks", []) or []:
+        if isinstance(ch, dict):
+            scenes.extend(sc for sc in (ch.get("scenes") or []) if isinstance(sc, dict))
+    if not scenes:
+        for ch in manifest.get("chapters", []) or []:
+            if isinstance(ch, dict):
+                scenes.extend(sc for sc in (ch.get("scenes") or []) if isinstance(sc, dict))
+    if not scenes:
+        scenes.extend(sc for sc in (manifest.get("scenes") or []) if isinstance(sc, dict))
+
+    resolved: list[dict[str, Any]] = []
+    for scene in scenes:
+        scene_id = str(scene.get("scene_id") or "scene")
+        raw_layers = [
+            ly
+            for ly in [*(scene.get("parallax_layers") or []), *(scene.get("layers") or [])]
+            if isinstance(ly, dict)
+        ]
+        for l_idx, layer in enumerate(raw_layers):
+            layer_id = str(
+                layer.get("id")
+                or layer.get("layer_id")
+                or layer.get("role")
+                or layer.get("depth_plane")
+                or f"layer_{l_idx}"
+            )
+            asset_ref = str(layer.get("image_ref") or layer.get("asset_ref") or "")
+            requested_preset = str(layer.get("motion_preset") or "none").strip().lower() or "none"
+            resolved_preset = resolve_layer_motion_preset(scene, layer)
+            physics_class = str(layer.get("physics_class") or "UNSPECIFIED").strip().upper() or "UNSPECIFIED"
+            facing_dir = str(layer.get("facing_dir") or "none").strip().lower() or "none"
+            travel_dir = str(layer.get("travel_dir") or "none").strip().lower() or "none"
+            flippable = bool(layer.get("flippable", True))
+            reverse_motion = bool(layer.get("reverse_motion", False))
+            in_movers = layer_in_scene_movers(scene, layer)
+            cel_seq = layer.get("cel_sequence")
+            limited_animation_cel = bool(isinstance(cel_seq, dict) and cel_seq.get("frames_refs"))
+            _dir_sign, auto_mirrored = resolve_layer_facing_motion(
+                resolved_preset,
+                facing_dir=facing_dir,
+                travel_dir=travel_dir,
+                flippable=flippable,
+                reverse_motion=reverse_motion,
+            )
+
+            qa_violation: str | None = None
+            if physics_class == "GROUNDED_STATIC" and (
+                requested_preset not in GROUNDED_STATIC_ALLOWED_PRESETS
+                or resolved_preset not in GROUNDED_STATIC_ALLOWED_PRESETS
+            ):
+                qa_violation = (
+                    f"GROUNDED_STATIC layer '{layer_id}' in scene '{scene_id}' has non-static "
+                    f"motion_preset '{requested_preset}' (resolved='{resolved_preset}')"
+                )
+
+            resolved.append(
+                {
+                    "scene_id": scene_id,
+                    "layer_id": layer_id,
+                    "asset_ref": asset_ref,
+                    "requested_motion_preset": requested_preset,
+                    "resolved_motion_preset": resolved_preset,
+                    "physics_class": physics_class,
+                    "facing_dir": facing_dir,
+                    "travel_dir": travel_dir,
+                    "in_movers": in_movers,
+                    "limited_animation_cel": limited_animation_cel,
+                    "auto_mirrored": auto_mirrored,
+                    "qa_violation": qa_violation,
+                }
+            )
+    return resolved
 
 
 def _mux_video_and_audio(video_path: Path, audio_path: Path, output_mp4: Path) -> Path:
@@ -438,9 +521,16 @@ def run_stitch_and_deliver(
         video_duration_s=qc_report.video_duration_s,
         srt_path=srt_path,
     )
+    resolved_layer_presets = _collect_resolved_layer_presets(manifest)
+    grounded_static_violations = [
+        str(item["qa_violation"]) for item in resolved_layer_presets if item.get("qa_violation")
+    ]
+    post_gate_violations = [*post_gate.violations, *grounded_static_violations]
+    post_gate_passed = bool(post_gate.passed and not grounded_static_violations)
+
     enforce_post_gate = bool(float(manifest.get("total_duration_s", 0.0)) >= 60.0)
     policy_ok = bool(manifest.get("policy_firewall", {}).get("passed", True))
-    effective_ok = policy_ok and (post_gate.passed or not enforce_post_gate)
+    effective_ok = policy_ok and (post_gate_passed or not enforce_post_gate) and not grounded_static_violations
     kiv_verdict = compute_kiv_routing(qc_report, policy_passed=effective_ok)
 
     video_key = f"deliverables/{job_id}/{final_mp4.name}"
@@ -496,17 +586,19 @@ def run_stitch_and_deliver(
             "callout_3a_overlap_count": post_gate.callout_3a_overlap_count,
             "hard_cut_pct": post_gate.hard_cut_pct,
             "transition_mix": post_gate.transition_mix,
+            "resolved_layer_presets": resolved_layer_presets,
             "profiling": _aggregate_chunk_profiling(chunk_profiles),
         },
         "post_render_quality_gate": {
-            "passed": post_gate.passed,
+            "passed": post_gate_passed,
             "max_scene_duration_s": post_gate.max_scene_duration_s,
             "file_size_mb": post_gate.file_size_mb,
             "avg_bitrate_mbps": post_gate.avg_bitrate_mbps,
             "callout_3a_overlap_count": post_gate.callout_3a_overlap_count,
             "hard_cut_pct": post_gate.hard_cut_pct,
             "transition_mix": post_gate.transition_mix,
-            "violations": post_gate.violations,
+            "resolved_layer_presets": resolved_layer_presets,
+            "violations": post_gate_violations,
         },
         "qc_checks": {
             "av_sync": qc_report.av_sync,

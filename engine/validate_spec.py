@@ -10,11 +10,13 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
+from engine.policy.r12_physics import validate_r12_and_limited_animation
+
 DEFAULT_SCHEMA_PATH = Path(__file__).resolve().parent.parent / "schemas" / "job_spec.schema.json"
 
 
 class SpecValidationError(Exception):
-    """Raised when a job specification fails Draft 2020-12 schema validation."""
+    """Raised when a job specification fails Draft 2020-12 schema or R-12 validation."""
 
     def __init__(self, errors: list[dict[str, str]]) -> None:
         self.error_code = "ERR_SPEC_INVALID"
@@ -54,7 +56,7 @@ def validate_job_spec(
     spec_data: dict[str, Any],
     schema_path: Path = DEFAULT_SCHEMA_PATH,
 ) -> list[dict[str, str]]:
-    """Validate a parsed job spec dict against the Draft 2020-12 JSON Schema.
+    """Validate a parsed job spec dict against the Draft 2020-12 JSON Schema and R-12 physics rules.
 
     Returns an empty list if valid; otherwise raises SpecValidationError.
     """
@@ -67,6 +69,11 @@ def validate_job_spec(
         path = ".".join(str(part) for part in err.absolute_path) or "<root>"
         formatted.append({"path": path, "message": err.message})
     formatted.extend(_find_forbidden_uri_schemes(spec_data))
+
+    r12_report = validate_r12_and_limited_animation(spec_data)
+    if not r12_report.passed:
+        for violation in r12_report.violations:
+            formatted.append({"path": "r12_physics", "message": violation})
 
     if formatted:
         raise SpecValidationError(formatted)
