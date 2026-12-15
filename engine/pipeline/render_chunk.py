@@ -38,6 +38,7 @@ from engine.scene.primitives import (
     eval_ken_burns_drift,
     eval_spline_path,
     eval_spring_pop,
+    layout_chapter_card_title,
     render_chapter_card,
     render_editorial_counter,
     render_map_route_trace,
@@ -550,6 +551,28 @@ def compute_parallax_layer_transform(
         # Limited Animation stepped on_3s orbital rock +-5.0 deg + subtle float +-8px (never flips Earth/Mars diagrams upside-down)
         angle_deg += 5.0 * math.sin(2.0 * math.pi * 0.18 * t_on3s + phase)
         dy += 8.0 * math.sin(2.0 * math.pi * 0.25 * t_on3s + phase)
+    elif preset == "wave_scroll":
+        # Foreground wave occluder: smooth horizontal parallax drift + subtle vertical heave (<= 6px)
+        tdir_w = str(travel_dir or "none").strip().lower()
+        if tdir_w == "right":
+            wave_dir = 1.0
+        elif tdir_w == "left":
+            wave_dir = -1.0
+        else:
+            wave_dir = 1.0 if reverse_motion else -1.0
+        dx += wave_dir * (120.0 * u_prog)
+        dy += 5.0 * math.sin(2.0 * math.pi * 0.35 * t_on3s + phase)
+    elif preset == "wave_drift":
+        # Gentle foreground wave occluder drift + subtle vertical heave (<= 6px)
+        tdir_w = str(travel_dir or "none").strip().lower()
+        if tdir_w == "right":
+            wave_dir = 1.0
+        elif tdir_w == "left":
+            wave_dir = -1.0
+        else:
+            wave_dir = 1.0 if reverse_motion else -1.0
+        dx += wave_dir * (72.0 * e_prog)
+        dy += 4.0 * math.sin(2.0 * math.pi * 0.25 * t_on4s + phase)
 
     return dx, dy, layer_zoom, angle_deg
 
@@ -1043,6 +1066,22 @@ def _render_scene_frame(
         travel_dir = str(layer.get("travel_dir") or "none")
         flippable = bool(layer.get("flippable", True))
         reverse_motion = bool(layer.get("reverse_motion", False))
+        # For maritime_sandwich_3layer fg_waves without explicit travel_dir, drift opposite to mid/subject travel
+        if motion_preset in ("wave_scroll", "wave_drift") and travel_dir.strip().lower() in ("", "none"):
+            for peer in raw_parallax_layers:
+                if peer is layer:
+                    continue
+                p_preset = str(peer.get("motion_preset") or "").strip().lower()
+                if p_preset in ("sail_forward", "bob_sea", "fly_across"):
+                    p_sign, _ = resolve_layer_facing_motion(
+                        "sail_forward",
+                        facing_dir=str(peer.get("facing_dir") or "none"),
+                        travel_dir=str(peer.get("travel_dir") or "none"),
+                        flippable=bool(peer.get("flippable", True)),
+                        reverse_motion=bool(peer.get("reverse_motion", False)),
+                    )
+                    travel_dir = "left" if p_sign >= 0.0 else "right"
+                    break
         _dir_sign, mirror_sprite_x = resolve_layer_facing_motion(
             motion_preset,
             facing_dir=facing_dir,
@@ -1082,6 +1121,19 @@ def _render_scene_frame(
                 c.rotate(ang)
             c.translate(-c.width * 0.5, -c.height * 0.5)
             c.draw_image_rgba(rgba, 0.0, 0.0, float(c.width), float(c.height), alpha=alpha_val)
+        elif motion_preset in ("wave_scroll", "wave_drift"):
+            # Seamless horizontal wrap tiling so foreground wave occluders never expose left/right edges
+            ih, iw = rgba.shape[:2]
+            fit_scale = max(float(c.width) / max(1.0, float(iw)), float(c.height) / max(1.0, float(ih)))
+            draw_w = max(float(c.width), iw * fit_scale * user_scale * max(1.0, lz))
+            draw_h = ih * fit_scale * user_scale * max(1.0, lz)
+            top_y = y_norm * float(c.height) + dy - draw_h * 0.5
+            base_left = (x_norm * float(c.width) + dx - draw_w * 0.5) % draw_w
+            tile_x = base_left - draw_w
+            while tile_x < float(c.width) + 1.0:
+                if tile_x + draw_w > -1.0:
+                    c.draw_image_rgba(rgba, tile_x, top_y, draw_w, draw_h, alpha=alpha_val)
+                tile_x += draw_w
         else:
             # Full-frame RGBA cutout or positioned layer with depth-scaled parallax displacement
             ih, iw = rgba.shape[:2]
@@ -1423,11 +1475,19 @@ def _render_scene_frame(
         if not first_opaque:
             canvas.draw_image_rgba(paper_tex, 0.0, 0.0, float(canvas.width), float(canvas.height))
 
+        def _layer_sort_z(item: tuple[int, dict[str, Any]]) -> tuple[float, int]:
+            idx_i, ly_i = item
+            r_i = str(ly_i.get("role") or ly_i.get("depth_plane") or "").lower()
+            def_z = {"bg": 0.25, "distant": 0.25, "mid": 0.60, "midground": 0.60, "subject": 0.95, "fg": 1.25, "foreground": 1.25}.get(r_i, 0.65)
+            return (float(ly_i.get("depth_z", def_z)), idx_i)
+
+        sorted_parallax_layers = sorted(enumerate(raw_parallax_layers), key=_layer_sort_z)
+
         if callout_z_order == "behind_foreground":
             # Split into back/mid layers (drawn behind callout) and subject/fg cutouts (drawn in front of callout)
             back_layers: list[tuple[int, dict[str, Any]]] = []
             front_layers: list[tuple[int, dict[str, Any]]] = []
-            for l_idx, ly in enumerate(raw_parallax_layers):
+            for l_idx, ly in sorted_parallax_layers:
                 role = str(ly.get("role") or ly.get("depth_plane") or "").lower()
                 dz = float(ly.get("depth_z", 0.5))
                 if role in ("subject", "fg", "foreground") or (role not in ("bg", "mid", "distant") and dz >= 0.85):
@@ -1444,7 +1504,7 @@ def _render_scene_frame(
                 draw_mid(canvas, u)
             draw_hero(canvas, u)
         else:
-            for l_idx, ly in enumerate(raw_parallax_layers):
+            for l_idx, ly in sorted_parallax_layers:
                 _draw_v5_parallax_layer(canvas, ly, l_idx)
             if layout == "chapter_card_editorial":
                 draw_mid(canvas, u)
