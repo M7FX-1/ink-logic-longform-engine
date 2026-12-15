@@ -81,10 +81,10 @@ def test_25d_parallax_depth_divergence() -> None:
     _render_scene_frame(canvas, scene_above, 0.0, 4.0, 11, paper_tex, registry, parallax, rgba_cache, host_3a_rig=None)
     above_img = canvas.to_numpy_rgba().copy()
 
-    # In the callout vertical band (y=120..200 at 360p -> ry = min(814, 360-260)=100..166) inside the green pillar (x=140..200):
+    # In the top-corner callout vertical band (ry=48..92) inside the green pillar (x=140..200):
     # behind_foreground MUST show the opaque green foreground pillar (G > R + 60), whereas above_all shows the warm parchment callout card.
-    patch_behind = behind_img[115:155, 140:200, :3].astype(np.float32)
-    patch_above = above_img[115:155, 140:200, :3].astype(np.float32)
+    patch_behind = behind_img[52:88, 140:200, :3].astype(np.float32)
+    patch_above = above_img[52:88, 140:200, :3].astype(np.float32)
     assert float(np.mean(patch_behind[:, :, 1] - patch_behind[:, :, 0])) > 80.0, "Foreground cutout did not occlude callout"
     assert float(np.mean(np.abs(patch_behind - patch_above))) > 40.0, "behind_foreground and above_all rendered identically"
 

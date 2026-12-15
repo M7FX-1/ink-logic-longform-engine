@@ -138,36 +138,62 @@ def resolve_host_3a_placement(
     return anchor_xy, scale, bbox
 
 
+def compute_callout_fade_alpha(
+    t_cur: float,
+    fade_in_s: float = 0.0,
+    hold_end_s: float = 2.8,
+    fade_out_s: float = 0.6,
+) -> float:
+    """Compute smooth callout badge opacity: instant full visibility 0..2.8s, ease-out 2.8..3.4s."""
+    t = float(t_cur)
+    if t < 0.0:
+        return 0.0
+    if fade_in_s > 0.0 and t < fade_in_s:
+        return _ease_in_out_sine(t / fade_in_s)
+    if t <= hold_end_s:
+        return 1.0
+    fade_end_s = hold_end_s + max(1e-6, fade_out_s)
+    if t >= fade_end_s:
+        return 0.0
+    return 1.0 - _ease_in_out_sine((t - hold_end_s) / (fade_end_s - hold_end_s))
+
+
 def compute_callout_layout(
     text_w: float,
     canvas_w: float,
     canvas_h: float,
     host_3a_bbox: tuple[float, float, float, float] | None,
 ) -> tuple[float, float, float, float]:
-    """Compute (rx, ry, rw, rh) inside y: 80..880 on the opposite side of Host 3A with zero overlap."""
-    rw = min(920.0, max(320.0, text_w + 68.0))
-    rh = 66.0
-    margin_x = 104.0
-    # Default lower-left inside safe zone (y <= 880, clear of YouTube progress bar)
+    """Compute compact top-corner (rx, ry, rw, rh) inside top safe zone with zero Host 3A overlap."""
+    rw = min(680.0, max(220.0, text_w + 48.0))
+    rh = 44.0
+    margin_x = 64.0
+    # Default top-left safe corner so lower-third artwork is never obscured
     rx = margin_x
-    ry = min(880.0 - rh, canvas_h - 260.0)  # y = 814..880
+    ry = 48.0
 
     if host_3a_bbox is not None:
         hx1, hy1, hx2, hy2 = host_3a_bbox
         h_center_x = (hx1 + hx2) * 0.5
-        # Place on opposite horizontal side of Host 3A
+        # Place in the top corner opposite Host 3A's horizontal half
         if h_center_x < canvas_w * 0.5:
             rx = max(margin_x, canvas_w - margin_x - rw)
         else:
             rx = margin_x
 
-        # Verify zero bounding-box overlap; if still intersecting, shift to top-opposite safe corner (y=96)
+        # Verify zero bounding-box overlap; if still intersecting, flip corner or shift down cleanly
         overlaps_x = rx < hx2 + 24.0 and (rx + rw) > hx1 - 24.0
         overlaps_y = ry < hy2 + 24.0 and (ry + rh) > hy1 - 24.0
         if overlaps_x and overlaps_y:
-            ry = 96.0
+            alt_rx = margin_x if rx > margin_x else max(margin_x, canvas_w - margin_x - rw)
+            alt_overlaps_x = alt_rx < hx2 + 24.0 and (alt_rx + rw) > hx1 - 24.0
+            if not alt_overlaps_x:
+                rx = alt_rx
+            else:
+                ry = min(880.0 - rh, max(48.0, hy2 + 24.0))
 
-    ry = max(80.0, min(880.0 - rh, ry))
+    max_y = max(48.0, min(880.0 - rh, float(canvas_h) - rh - 16.0))
+    ry = max(48.0, min(max_y, ry))
     return rx, ry, rw, rh
 
 
@@ -1322,6 +1348,10 @@ def _render_scene_frame(
         if not label:
             return
 
+        fade_alpha = compute_callout_fade_alpha(t_cur)
+        if fade_alpha <= 0.01:
+            return
+
         # Determine active Host 3A bounding box to guarantee zero overlap
         host_3a_bbox: tuple[float, float, float, float] | None = None
         sprites_map = host_3a_sprites or {}
@@ -1333,24 +1363,48 @@ def _render_scene_frame(
                     host_3a_bbox = placed[2]
                 break
 
-        font_size = 36.0
+        def _scale_rgba(col: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+            return (col[0], col[1], col[2], max(0, min(255, int(round(col[3] * fade_alpha)))))
+
+        font_size = 24.0
         text_w = c.measure_text_width(label, size=font_size, serif=True)
         rx, ry, rw, rh = compute_callout_layout(text_w, float(c.width), float(c.height), host_3a_bbox)
-        # Subtle drop shadow
-        c.draw_rounded_rect(rx + 5.0, ry + 7.0, rw, rh, 10.0, fill=(28, 24, 20, 42))
-        # Warm-paper card with crisp dark-ink border
+        # Subtle drop shadow scaled by fade_alpha
+        c.draw_rounded_rect(
+            rx + 4.0,
+            ry + 5.0,
+            rw,
+            rh,
+            8.0,
+            fill=(28, 24, 20, max(0, min(255, int(round(36 * fade_alpha))))),
+        )
+        # Lighter translucent warm-paper badge with crisp dark-ink border
         c.draw_rounded_rect(
             rx,
             ry,
             rw,
             rh,
-            10.0,
-            fill=(247, 243, 234, 244),
-            stroke=INK_DARK,
-            stroke_width=2.5,
+            8.0,
+            fill=(247, 243, 234, max(0, min(255, int(round(215 * fade_alpha))))),
+            stroke=_scale_rgba(INK_DARK),
+            stroke_width=2.0,
         )
-        c.draw_line(rx + 16.0, ry + rh - 8.0, rx + rw - 16.0, ry + rh - 8.0, stroke=CRIMSON_INK, stroke_width=3.0)
-        c.draw_text(label, rx + (rw - text_w) * 0.5, ry + 45.0, size=font_size, color=INK_DARK, serif=True)
+        c.draw_line(
+            rx + 14.0,
+            ry + rh - 5.0,
+            rx + rw - 14.0,
+            ry + rh - 5.0,
+            stroke=_scale_rgba(CRIMSON_INK),
+            stroke_width=2.0,
+        )
+        c.draw_text(
+            label,
+            rx + (rw - text_w) * 0.5,
+            ry + 30.0,
+            size=font_size,
+            color=_scale_rgba(INK_DARK),
+            serif=True,
+        )
 
     if has_v5_parallax:
         # Check if first bg parallax layer is fully opaque so we can skip paper_tex blit
