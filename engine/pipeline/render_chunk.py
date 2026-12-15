@@ -477,12 +477,16 @@ def compute_parallax_layer_transform(
     """
     z = max(0.0, min(1.4, float(depth_z)))
     zoom_delta = cam.zoom - 1.0
-    layer_zoom = 1.0 + zoom_delta * (0.45 + 0.55 * z)
     if is_bg or ground_locked:
-        layer_zoom = max(1.16, layer_zoom)
+        # Keep a 1.06x bleed overscan floor so pans never expose black borders,
+        # while applying camera zoom delta ON TOP instead of clamping flat at 1.16x.
+        layer_zoom = 1.06 + zoom_delta * (0.78 + 0.22 * z)
+    else:
+        layer_zoom = 1.0 + zoom_delta * (0.45 + 0.55 * z)
 
-    dx = (cam.pan_x_px + cam.rumble_dx) * z
-    dy = (cam.pan_y_px + cam.rumble_dy) * z
+    pan_z = max(0.55, z) if (is_bg or ground_locked) else z
+    dx = (cam.pan_x_px + cam.rumble_dx) * pan_z
+    dy = (cam.pan_y_px + cam.rumble_dy) * pan_z
 
     if is_bg or ground_locked:
         max_px = max(0.0, (layer_zoom - 1.0) * canvas_w * 0.48)
