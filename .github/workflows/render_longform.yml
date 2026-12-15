@@ -120,6 +120,15 @@ jobs:
           DRIVE_FOLDER_ID: ${{ github.event.client_payload.drive_folder_id || github.event.inputs.drive_folder_id || '1oAmzebAFnokyPJGFq5aAkrT_oPkjwMOa' }}
           RUN_MATRIX_INPUT: ${{ github.event.inputs.run_matrix || 'false' }}
         run: |
+          if [ -z "$JOB_SPEC_DRIVE_ID" ] && [ -f "dispatch_job.json" ]; then
+            DISPATCH_ENABLED=$(python -c "import json; d=json.load(open('dispatch_job.json')); print('true' if d.get('enabled') else 'false')")
+            if [ "$DISPATCH_ENABLED" = "true" ]; then
+              JOB_ID=$(python -c "import json; print(json.load(open('dispatch_job.json')).get('job_id',''))")
+              JOB_SPEC_DRIVE_ID=$(python -c "import json; print(json.load(open('dispatch_job.json')).get('job_spec_drive_id',''))")
+              DRIVE_FOLDER_ID=$(python -c "import json; print(json.load(open('dispatch_job.json')).get('drive_folder_id','1oAmzebAFnokyPJGFq5aAkrT_oPkjwMOa'))")
+              RUN_MATRIX_INPUT="true"
+            fi
+          fi
           echo "drive_folder_id=$DRIVE_FOLDER_ID" >> $GITHUB_OUTPUT
           mkdir -p /tmp/stage1_work
           if [ "${{ github.event_name }}" = "repository_dispatch" ] || [ -n "$JOB_SPEC_DRIVE_ID" ] || [ "$RUN_MATRIX_INPUT" = "true" ]; then
