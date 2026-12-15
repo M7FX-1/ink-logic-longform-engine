@@ -8,7 +8,7 @@ from typing import Any
 R12_PHYSICS_ALLOWLIST: dict[str, frozenset[str]] = {
     "GROUNDED_STATIC": frozenset({"none", "impact_micro_shake", "draw_on", "cel_overlay"}),
     "GROUNDED_LOCOMOTIVE": frozenset({"none", "ground_translate", "stride_sync", "suspension_jitter"}),
-    "FLUID_BUOYANT": frozenset({"none", "bob_sea", "sail_forward"}),
+    "FLUID_BUOYANT": frozenset({"none", "bob_sea", "sail_forward", "wave_scroll", "wave_drift"}),
     "AERIAL_FREE": frozenset({"none", "fly_across", "float_air", "bank_tilt", "altitude_arc"}),
     "PENDULUM_HUNG": frozenset({"none", "pendulum_sway"}),
     "ROTARY_MECHANICAL": frozenset({"none", "spin_dial"}),

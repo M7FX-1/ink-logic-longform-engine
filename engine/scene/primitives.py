@@ -336,11 +336,73 @@ def render_map_route_trace(
                 canvas.draw_text(labels[idx], pt[0] + 12.0, pt[1] - 10.0, size=18.0, color=INK_DARK)
 
 
+CHAPTER_CARD_FONT_STEPS: tuple[float, ...] = (70.0, 58.0, 52.0, 46.0, 40.0)
+CHAPTER_CARD_MEDALLION_SAFE_WIDTH_RATIO: float = 0.34
+
+
+def layout_chapter_card_title(
+    canvas: Canvas2D,
+    title: str,
+    max_width_px: float | None = None,
+) -> tuple[list[str], float, list[float]]:
+    """Wrap and auto-fit a chapter title strictly inside the circular medallion safe inner width.
+
+    Measures single-line width at 70pt first; if it exceeds the medallion safe inner width,
+    wraps onto 2 balanced lines near the midpoint word boundary and steps down font size
+    (70 -> 58 -> 52 -> 46 -> 40pt, with proportional fallback below 40pt) until every line fits.
+    """
+    w = float(canvas.width)
+    h = float(canvas.height)
+    safe_w = float(max_width_px) if max_width_px is not None else min(w * CHAPTER_CARD_MEDALLION_SAFE_WIDTH_RATIO, h * 0.60)
+    safe_w = max(120.0, safe_w)
+
+    title_str = " ".join(title.strip().split())
+    if not title_str:
+        return [""], CHAPTER_CARD_FONT_STEPS[0], [0.0]
+
+    single_w = canvas.measure_text_width(title_str, size=CHAPTER_CARD_FONT_STEPS[0], serif=True)
+    if single_w <= safe_w:
+        return [title_str], CHAPTER_CARD_FONT_STEPS[0], [single_w]
+
+    words = title_str.split(" ")
+    if len(words) >= 2:
+        # Choose the most balanced 2-line split near the midpoint word boundary
+        best_lines = [words[0], " ".join(words[1:])]
+        best_score = (float("inf"), float("inf"), float("inf"))
+        mid_idx = len(words) / 2.0
+        for split_i in range(1, len(words)):
+            l1 = " ".join(words[:split_i])
+            l2 = " ".join(words[split_i:])
+            w1 = canvas.measure_text_width(l1, size=58.0, serif=True)
+            w2 = canvas.measure_text_width(l2, size=58.0, serif=True)
+            score = (max(w1, w2), abs(w1 - w2), abs(split_i - mid_idx))
+            if score < best_score:
+                best_score = score
+                best_lines = [l1, l2]
+        lines = best_lines
+    else:
+        lines = [title_str]
+
+    for sz in CHAPTER_CARD_FONT_STEPS:
+        widths = [canvas.measure_text_width(ln, size=sz, serif=True) for ln in lines]
+        if max(widths) <= safe_w:
+            return lines, sz, widths
+
+    # Proportional fallback below 40pt for exceptionally long tokens
+    min_step = CHAPTER_CARD_FONT_STEPS[-1]
+    widths_min = [canvas.measure_text_width(ln, size=min_step, serif=True) for ln in lines]
+    max_w_min = max(1.0, max(widths_min))
+    fitted_sz = max(24.0, min_step * (safe_w / max_w_min) * 0.98)
+    fitted_widths = [canvas.measure_text_width(ln, size=fitted_sz, serif=True) for ln in lines]
+    return lines, fitted_sz, fitted_widths
+
+
 def render_chapter_card(
     canvas: Canvas2D,
     u: float,
     chapter_num: str,
     title: str,
+    max_title_width_px: float | None = None,
 ) -> None:
     """Centered animated editorial chapter/end card over warm parchment grain (no static flat fill)."""
     t = _clamp01(u)
@@ -356,31 +418,44 @@ def render_chapter_card(
     h = float(canvas.height)
     center_x = w * 0.5
     center_y = h * 0.50 + subtle_drift_y
+    safe_w = float(max_title_width_px) if max_title_width_px is not None else min(w * CHAPTER_CARD_MEDALLION_SAFE_WIDTH_RATIO, h * 0.60)
 
     # Soft translucent parchment wash (alpha=24) so underlying bg_paper grain remains visible & zooms smoothly
     canvas.draw_rect(0.0, 0.0, w, h, fill=(244, 239, 230, 24))
+
+    lines, title_size, line_widths = layout_chapter_card_title(canvas, title, max_width_px=safe_w)
+    max_line_w = max(line_widths) if line_widths else 0.0
 
     badge_text = chapter_num.upper().strip()
     badge_size = 26.0
     badge_w = canvas.measure_text_width(badge_text, size=badge_size, serif=False)
     badge_color = (CRIMSON_INK[0], CRIMSON_INK[1], CRIMSON_INK[2], int(round(255 * alpha_f)))
-    canvas.draw_text(badge_text, center_x - badge_w * 0.5, center_y - 64.0, size=badge_size, color=badge_color, serif=False)
-
-    title_str = title.strip()
-    title_size = 70.0
-    title_w = canvas.measure_text_width(title_str, size=title_size, serif=True)
-    if title_w > w * 0.78:
-        title_size = max(64.0, title_size * (w * 0.78 / max(1.0, title_w)))
-        title_w = canvas.measure_text_width(title_str, size=title_size, serif=True)
     ink_color = (INK_DARK[0], INK_DARK[1], INK_DARK[2], int(round(255 * alpha_f)))
-    canvas.draw_text(title_str, center_x - title_w * 0.5, center_y + 18.0, size=title_size, color=ink_color, serif=True)
 
-    # Progressive lower ink rule + matching crimson accent dot that draws continuously across the card
-    max_rule_half = min(340.0, max(180.0, title_w * 0.52 + 36.0))
+    if len(lines) == 1:
+        badge_y = center_y - 64.0
+        top_rule_y = center_y - 98.0
+        lower_rule_y = center_y + 54.0
+        canvas.draw_text(badge_text, center_x - badge_w * 0.5, badge_y, size=badge_size, color=badge_color, serif=False)
+        canvas.draw_text(lines[0], center_x - line_widths[0] * 0.5, center_y + 18.0, size=title_size, color=ink_color, serif=True)
+    else:
+        line_height = title_size * 1.18
+        # Vertically center the 2-line title block cleanly inside the circular medallion
+        first_line_y = center_y - 8.0
+        second_line_y = first_line_y + line_height
+        badge_y = first_line_y - title_size * 0.95 - 24.0
+        top_rule_y = badge_y - 32.0
+        lower_rule_y = second_line_y + 34.0
+        canvas.draw_text(badge_text, center_x - badge_w * 0.5, badge_y, size=badge_size, color=badge_color, serif=False)
+        canvas.draw_text(lines[0], center_x - line_widths[0] * 0.5, first_line_y, size=title_size, color=ink_color, serif=True)
+        canvas.draw_text(lines[1], center_x - line_widths[1] * 0.5, second_line_y, size=title_size, color=ink_color, serif=True)
+
+    # Progressive lower ink rule + top accent rule bounded cleanly inside the medallion
+    max_rule_half = min(safe_w * 0.44, max(140.0, max_line_w * 0.52 + 24.0))
     rule_half = max(12.0, max_rule_half * (0.12 + 0.88 * ease))
-    canvas.draw_line(center_x - rule_half, center_y + 54.0, center_x + rule_half, center_y + 54.0, stroke=ink_color, stroke_width=3.0)
+    canvas.draw_line(center_x - rule_half, lower_rule_y, center_x + rule_half, lower_rule_y, stroke=ink_color, stroke_width=3.0)
     top_rule_half = max(8.0, min(140.0, badge_w * 0.65 + 24.0) * (0.20 + 0.80 * t))
-    canvas.draw_line(center_x - top_rule_half, center_y - 98.0, center_x + top_rule_half, center_y - 98.0, stroke=badge_color, stroke_width=2.0)
+    canvas.draw_line(center_x - top_rule_half, top_rule_y, center_x + top_rule_half, top_rule_y, stroke=badge_color, stroke_width=2.0)
 
 
 # ---------------------------------------------------------------------------

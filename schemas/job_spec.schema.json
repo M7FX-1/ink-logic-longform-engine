@@ -440,7 +440,9 @@
                   "stride_sync",
                   "suspension_jitter",
                   "bank_tilt",
-                  "altitude_arc"
+                  "altitude_arc",
+                  "wave_scroll",
+                  "wave_drift"
                 ]
               },
               "plane": {
@@ -669,6 +671,16 @@
           "type": "number",
           "minimum": 0.0,
           "maximum": 1.4
+        },
+        "asset_tier": {
+          "type": "string",
+          "enum": [
+            "hero_anime_cel",
+            "hero_25d_parallax",
+            "maritime_sandwich_3layer",
+            "single_plate",
+            "dynamic_single_editorial"
+          ]
         }
       }
     },
