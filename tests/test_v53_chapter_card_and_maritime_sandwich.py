@@ -24,8 +24,8 @@ from engine.scene.primitives import (
 from engine.validate_spec import validate_job_spec
 
 
-def test_engine_version_is_v530() -> None:
-    assert ENGINE_VERSION == "5.3.0"
+def test_engine_version_is_v531() -> None:
+    assert ENGINE_VERSION == "5.3.1"
 
 
 def test_chapter_card_title_wrapping_and_medallion_safe_bounds() -> None:

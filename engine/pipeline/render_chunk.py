@@ -9,7 +9,7 @@ import math
 from pathlib import Path
 import sys
 import time
-from typing import Any
+from typing import Any, Sequence
 
 import cv2
 import numpy as np
@@ -38,7 +38,6 @@ from engine.scene.primitives import (
     eval_ken_burns_drift,
     eval_spline_path,
     eval_spring_pop,
-    layout_chapter_card_title,
     render_chapter_card,
     render_editorial_counter,
     render_map_route_trace,
@@ -452,6 +451,31 @@ def resolve_layer_facing_motion(
     return (-1.0 if rev else 1.0), False
 
 
+def resolve_fg_wave_travel_dir(
+    scene: dict[str, Any],
+    layer: dict[str, Any],
+    peers: Sequence[dict[str, Any]],
+) -> str:
+    """Resolve effective travel_dir for fg_waves, drifting opposite active moving peers only."""
+    travel_dir = str(layer.get("travel_dir") or "none")
+    motion_preset = resolve_layer_motion_preset(scene, layer)
+    if motion_preset in ("wave_scroll", "wave_drift") and travel_dir.strip().lower() in ("", "none"):
+        for peer in peers:
+            if peer is layer:
+                continue
+            p_preset = resolve_layer_motion_preset(scene, peer)
+            if p_preset in ("sail_forward", "bob_sea", "fly_across"):
+                p_sign, _ = resolve_layer_facing_motion(
+                    "sail_forward",
+                    facing_dir=str(peer.get("facing_dir") or "none"),
+                    travel_dir=str(peer.get("travel_dir") or "none"),
+                    flippable=bool(peer.get("flippable", True)),
+                    reverse_motion=bool(peer.get("reverse_motion", False)),
+                )
+                return "left" if p_sign >= 0.0 else "right"
+    return travel_dir
+
+
 def compute_parallax_layer_transform(
     cam: CameraState,
     depth_z: float,
@@ -478,13 +502,17 @@ def compute_parallax_layer_transform(
     z = max(0.0, min(1.4, float(depth_z)))
     zoom_delta = cam.zoom - 1.0
     if is_bg or ground_locked:
-        # Keep a 1.06x bleed overscan floor so pans never expose black borders,
-        # while applying camera zoom delta ON TOP instead of clamping flat at 1.16x.
-        layer_zoom = 1.06 + zoom_delta * (0.78 + 0.22 * z)
+        # Keep a 1.08x bleed overscan floor (BG_FAR.min_overscan_pct: 8) so pans
+        # and zoom-outs (< 1.0) never expose black borders, while applying camera
+        # zoom delta ON TOP instead of clamping flat at 1.16x.
+        layer_zoom = max(1.08, 1.08 + zoom_delta * (0.78 + 0.22 * z))
     else:
         layer_zoom = 1.0 + zoom_delta * (0.45 + 0.55 * z)
 
-    pan_z = max(0.55, z) if (is_bg or ground_locked) else z
+    # Strictly monotonic depth-to-pan mapping (pan_z(1.0) == 1.0) so
+    # 0 <= z_bg < z_mid < z_fg always preserves |dx_bg| < |dx_mid| < |dx_fg|
+    # while keeping bg pans clearly visible.
+    pan_z = 0.35 + 0.65 * z
     dx = (cam.pan_x_px + cam.rumble_dx) * pan_z
     dy = (cam.pan_y_px + cam.rumble_dy) * pan_z
 
@@ -555,7 +583,7 @@ def compute_parallax_layer_transform(
         # Limited Animation stepped on_3s orbital rock +-5.0 deg + subtle float +-8px (never flips Earth/Mars diagrams upside-down)
         angle_deg += 5.0 * math.sin(2.0 * math.pi * 0.18 * t_on3s + phase)
         dy += 8.0 * math.sin(2.0 * math.pi * 0.25 * t_on3s + phase)
-    elif preset == "wave_scroll":
+    elif preset in ("wave_scroll", "wave_drift"):
         # Foreground wave occluder: smooth horizontal parallax drift + subtle vertical heave (<= 6px)
         tdir_w = str(travel_dir or "none").strip().lower()
         if tdir_w == "right":
@@ -564,19 +592,12 @@ def compute_parallax_layer_transform(
             wave_dir = -1.0
         else:
             wave_dir = 1.0 if reverse_motion else -1.0
-        dx += wave_dir * (120.0 * u_prog)
-        dy += 5.0 * math.sin(2.0 * math.pi * 0.35 * t_on3s + phase)
-    elif preset == "wave_drift":
-        # Gentle foreground wave occluder drift + subtle vertical heave (<= 6px)
-        tdir_w = str(travel_dir or "none").strip().lower()
-        if tdir_w == "right":
-            wave_dir = 1.0
-        elif tdir_w == "left":
-            wave_dir = -1.0
+        if preset == "wave_scroll":
+            dx += wave_dir * (120.0 * u_prog)
+            dy += 5.0 * math.sin(2.0 * math.pi * 0.35 * t_on3s + phase)
         else:
-            wave_dir = 1.0 if reverse_motion else -1.0
-        dx += wave_dir * (72.0 * e_prog)
-        dy += 4.0 * math.sin(2.0 * math.pi * 0.25 * t_on4s + phase)
+            dx += wave_dir * (72.0 * e_prog)
+            dy += 4.0 * math.sin(2.0 * math.pi * 0.25 * t_on4s + phase)
 
     return dx, dy, layer_zoom, angle_deg
 
@@ -1070,22 +1091,8 @@ def _render_scene_frame(
         travel_dir = str(layer.get("travel_dir") or "none")
         flippable = bool(layer.get("flippable", True))
         reverse_motion = bool(layer.get("reverse_motion", False))
-        # For maritime_sandwich_3layer fg_waves without explicit travel_dir, drift opposite to mid/subject travel
-        if motion_preset in ("wave_scroll", "wave_drift") and travel_dir.strip().lower() in ("", "none"):
-            for peer in raw_parallax_layers:
-                if peer is layer:
-                    continue
-                p_preset = str(peer.get("motion_preset") or "").strip().lower()
-                if p_preset in ("sail_forward", "bob_sea", "fly_across"):
-                    p_sign, _ = resolve_layer_facing_motion(
-                        "sail_forward",
-                        facing_dir=str(peer.get("facing_dir") or "none"),
-                        travel_dir=str(peer.get("travel_dir") or "none"),
-                        flippable=bool(peer.get("flippable", True)),
-                        reverse_motion=bool(peer.get("reverse_motion", False)),
-                    )
-                    travel_dir = "left" if p_sign >= 0.0 else "right"
-                    break
+        # For maritime_sandwich_3layer fg_waves without explicit travel_dir, drift opposite active moving peers
+        travel_dir = resolve_fg_wave_travel_dir(scene, layer, raw_parallax_layers)
         _dir_sign, mirror_sprite_x = resolve_layer_facing_motion(
             motion_preset,
             facing_dir=facing_dir,

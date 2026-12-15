@@ -33,7 +33,7 @@ from engine.storage import GoogleDriveStorageBackend, StorageBackend, build_stor
 from engine.transitions.rules import compute_audio_sfx_placements, resolve_transition
 from engine.validate_spec import validate_job_spec_file
 
-ENGINE_VERSION = "5.3.0"
+ENGINE_VERSION = "5.3.1"
 
 
 def compute_chunk_hash(
