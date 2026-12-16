@@ -624,10 +624,10 @@ def compute_parallax_layer_transform(
             wave_dir = 1.0 if reverse_motion else -1.0
         if preset == "wave_scroll":
             dx = cam.rumble_dx * pan_z + wave_dir * (58.0 * dt_eff * u_prog * scale_x)
-            dy += 5.0 * math.sin(2.0 * math.pi * 0.30 * t_on3s + phase + math.pi)
+            dy = cam.rumble_dy * pan_z + 5.0 * math.sin(2.0 * math.pi * 0.30 * t_on3s + phase + math.pi)
         else:
             dx = cam.rumble_dx * pan_z + wave_dir * (40.0 * dt_eff * u_prog * scale_x)
-            dy += 5.0 * math.sin(2.0 * math.pi * 0.32 * t_on2s + phase + math.pi)
+            dy = cam.rumble_dy * pan_z + 5.0 * math.sin(2.0 * math.pi * 0.32 * t_on2s + phase + math.pi)
 
     return dx, dy, layer_zoom, angle_deg
 
@@ -649,12 +649,12 @@ def compute_wave_tile_geometry(
     3.6x vertically via max(w/iw, h/ih).
     """
     fit_scale = float(canvas_w) / max(1.0, float(iw))
-    eff_scale = fit_scale * float(user_scale) * max(1.0, float(lz))
-    draw_w = max(float(canvas_w), float(iw) * eff_scale)
+    eff_scale = max(fit_scale, fit_scale * float(user_scale) * max(1.0, float(lz)))
+    draw_w = float(iw) * eff_scale
     draw_h = float(ih) * eff_scale
     is_narrow_strip = (float(ih) * fit_scale) < (float(canvas_h) - 1.0)
     if y_norm is None and is_narrow_strip:
-        top_y = float(canvas_h) - draw_h + float(dy)
+        top_y = float(canvas_h) - draw_h + 6.0 + float(dy)
     else:
         yn = 0.5 if y_norm is None else float(y_norm)
         top_y = yn * float(canvas_h) + float(dy) - draw_h * 0.5
@@ -1135,7 +1135,7 @@ def _render_scene_frame(
         if rgba is None:
             return
         role = str(layer.get("role") or layer.get("depth_plane") or "").lower()
-        default_z = {"bg": 0.25, "distant": 0.25, "mid": 0.60, "midground": 0.60, "subject": 0.95, "fg": 1.25, "foreground": 1.25}.get(role, 0.65)
+        default_z = {"bg": 0.25, "distant": 0.25, "mid": 0.60, "midground": 0.60, "mid_ship": 0.60, "subject": 0.95, "fg": 1.25, "foreground": 1.25, "fg_waves": 1.25}.get(role, 0.65)
         depth_z = float(layer.get("depth_z", default_z))
         is_bg_layer = role in ("bg", "distant") or (l_idx == 0 and depth_z <= 0.35)
         motion_preset = resolve_layer_motion_preset(scene, layer)
@@ -1225,7 +1225,8 @@ def _render_scene_frame(
             cx = x_norm * c.width + dx
             cy = y_norm * c.height + dy
             default_anchor_y = 0.80 if motion_preset in ("sail_forward", "bob_sea") else 0.50
-            anchor_y = float(layer.get("anchor_y", default_anchor_y))
+            raw_anchor_y = layer.get("anchor_y")
+            anchor_y = float(default_anchor_y if raw_anchor_y is None else raw_anchor_y)
             pivot_y = (anchor_y - 0.5) * draw_h
             c.translate(cx, cy + pivot_y)
             if abs(ang) > 1e-3:
