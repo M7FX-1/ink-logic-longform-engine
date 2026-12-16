@@ -411,17 +411,23 @@ def stitch_with_transitions(
         pieces: list[Path] = []
         durs = [_probe_stream_info(p)[3] for p in chunk_paths]
 
+        def _split_slice_trim(rule: TransitionRule) -> tuple[float, float]:
+            n_frames = max(2, int(round((rule.duration_ms / 1000.0) * fps)))
+            cut_end_frames = n_frames // 2
+            cut_start_frames = n_frames - cut_end_frames
+            return cut_end_frames / float(fps), cut_start_frames / float(fps)
+
         for idx, chunk in enumerate(chunk_paths):
             trim_start = 0.0
             trim_end_cut = 0.0
             if idx > 0 and idx - 1 < len(boundary_rules):
                 prev_rule = boundary_rules[idx - 1]
                 if prev_rule.duration_ms > 0 and prev_rule.backend not in ("concat_copy", "skia_python"):
-                    trim_start = prev_rule.duration_ms / 1000.0
+                    _, trim_start = _split_slice_trim(prev_rule)
             if idx < len(boundary_rules):
                 next_rule = boundary_rules[idx]
                 if next_rule.duration_ms > 0 and next_rule.backend not in ("concat_copy", "skia_python"):
-                    trim_end_cut = next_rule.duration_ms / 1000.0
+                    trim_end_cut, _ = _split_slice_trim(next_rule)
 
             body_dur = durs[idx] - trim_start - trim_end_cut
             if trim_start == 0.0 and trim_end_cut == 0.0:

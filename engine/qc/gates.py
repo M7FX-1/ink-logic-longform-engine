@@ -192,9 +192,11 @@ def run_full_qc_gates(
     v_dur, a_dur, pkts, tb = probe_video_integrity(video_path, expected_fps=expected_fps)
     expected_pkts = int(round(v_dur * expected_fps))
     av_ok = True
-    if abs(v_dur - a_dur) > 0.15:
+    if v_dur < a_dur - 0.15 or v_dur > a_dur + 1.0:
         av_ok = False
-        details.append(f"ERR_AV_DESYNC: |video_dur({v_dur:.3f}s) - audio_dur({a_dur:.3f}s)| > 0.15s")
+        details.append(
+            f"ERR_AV_DESYNC: video_dur({v_dur:.3f}s) vs audio_dur({a_dur:.3f}s) out of [-0.15s, +1.00s] tolerance"
+        )
     if abs(pkts - expected_pkts) > 1:
         av_ok = False
         details.append(f"ERR_AV_DESYNC: packet_count={pkts} != expected={expected_pkts}")

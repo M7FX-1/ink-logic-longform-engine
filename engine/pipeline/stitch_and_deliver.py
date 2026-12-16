@@ -172,36 +172,103 @@ def _collect_resolved_layer_presets(manifest: dict[str, Any]) -> list[dict[str, 
     return resolved
 
 
-def _mux_video_and_audio(video_path: Path, audio_path: Path, output_mp4: Path) -> Path:
-    output_mp4.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
+def _probe_media_duration_s(media_path: Path, stream_selector: str) -> float:
+    """Probe stream (falling back to format) duration in seconds via ffprobe."""
+    proc = subprocess.run(
         [
-            "ffmpeg",
-            "-y",
-            "-hide_banner",
-            "-loglevel",
+            "ffprobe",
+            "-v",
             "error",
-            "-i",
-            str(video_path),
-            "-i",
-            str(audio_path),
-            "-map",
-            "0:v:0",
-            "-map",
-            "1:a:0",
-            "-c:v",
-            "copy",
+            "-select_streams",
+            stream_selector,
+            "-show_entries",
+            "stream=duration:format=duration",
+            "-of",
+            "json",
+            str(media_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    payload = json.loads(proc.stdout)
+    streams = payload.get("streams") or []
+    if streams and streams[0].get("duration") not in (None, "N/A", ""):
+        return float(streams[0]["duration"])
+    fmt = payload.get("format") or {}
+    if fmt.get("duration") not in (None, "N/A", ""):
+        return float(fmt["duration"])
+    raise RuntimeError(f"Could not probe duration for {media_path} ({stream_selector})")
+
+
+def _mux_video_and_audio(video_path: Path, audio_path: Path, output_mp4: Path, fps: int = 30) -> Path:
+    output_mp4.parent.mkdir(parents=True, exist_ok=True)
+    video_dur = _probe_media_duration_s(video_path, "v:0")
+    audio_dur = _probe_media_duration_s(audio_path, "a:0")
+    min_video_dur = audio_dur + 0.4
+
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(video_path),
+        "-i",
+        str(audio_path),
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a:0",
+    ]
+    if video_dur < min_video_dur:
+        pad_dur = max(0.05, min_video_dur - video_dur)
+        cmd.extend(
+            [
+                "-vf",
+                f"tpad=stop_mode=clone:stop_duration={pad_dur:.4f}",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "medium",
+                "-crf",
+                "22",
+                "-maxrate",
+                "5000k",
+                "-bufsize",
+                "10000k",
+                "-g",
+                str(fps * 2),
+                "-keyint_min",
+                str(fps * 2),
+                "-sc_threshold",
+                "0",
+                "-video_track_timescale",
+                "15360",
+                "-pix_fmt",
+                "yuv420p",
+            ]
+        )
+    else:
+        cmd.extend(["-c:v", "copy"])
+
+    cmd.extend(
+        [
             "-c:a",
             "copy",
             "-movflags",
             "+faststart",
-            "-shortest",
             str(output_mp4),
-        ],
+        ]
+    )
+    subprocess.run(
+        cmd,
         check=True,
         capture_output=True,
         text=True,
-        timeout=180,
+        timeout=300,
     )
     return output_mp4
 
@@ -511,7 +578,7 @@ def run_stitch_and_deliver(
         storage.download(f"jobs/{job_id}/episode.srt", srt_path)
     out_dir = work_dir / "output"
     final_mp4 = out_dir / f"{manifest['job_id']}.mp4"
-    _mux_video_and_audio(stitched_video, master_m4a, final_mp4)
+    _mux_video_and_audio(stitched_video, master_m4a, final_mp4, fps=fps)
     stitched_video.unlink(missing_ok=True)
 
     qc_report = run_full_qc_gates(
