@@ -735,17 +735,18 @@ def test_limited_animation_stepped_cadence_bob_sea_and_sail_forward() -> None:
     cam = CameraState(zoom=1.0, pan_x_px=0.0, pan_y_px=0.0)
     dt = 5.25
 
-    # bob_sea: stepped on_4s (frames 0..3 identical, changes at frame 4; bounded <=7px heave, <=1.2 deg roll)
+    # bob_sea: v5.3.2 stepped on_2s (frames 0..1 identical, changes at frame 2; +-12px heave, +-2.4 deg pitch, +-8px surge)
     bob_frames = [
         compute_parallax_layer_transform(cam, 1.12, "bob_sea", f / 30.0, 1920.0, 1080.0, seed=7, u=(f / 30.0) / dt, dt=dt)
-        for f in range(60)
+        for f in range(120)
     ]
-    assert bob_frames[0] == bob_frames[1] == bob_frames[2] == bob_frames[3], "bob_sea must hold across on_4s (frames 0..3)"
-    assert bob_frames[4] != bob_frames[3], "bob_sea must step on frame 4 (on_4s)"
-    assert max(abs(x[1]) for x in bob_frames) <= 7.01
-    assert max(abs(x[3]) for x in bob_frames) <= 1.21
+    assert bob_frames[0] == bob_frames[1], "bob_sea must hold across on_2s (frames 0..1)"
+    assert bob_frames[2] != bob_frames[1], "bob_sea must step on frame 2 (on_2s)"
+    assert max(abs(x[1]) for x in bob_frames) <= 12.01
+    assert max(abs(x[3]) for x in bob_frames) <= 2.41
+    assert max(abs(x[0]) for x in bob_frames) <= 8.01
 
-    # sail_forward: smooth 120px glide, stepped on_3s heave/roll, minimal zoom (1.00 -> 1.015)
+    # sail_forward: v5.3.2 ~36 px/s glide (5.25s -> 189px), stepped on_3s heave (+-9px)/pitch (+-1.9 deg), minimal zoom
     sail_frames = [
         compute_parallax_layer_transform(
             cam, 1.12, "sail_forward", f / 30.0, 1920.0, 1080.0, seed=7, u=(f / 30.0) / dt, dt=dt, facing_dir="left"
@@ -754,12 +755,13 @@ def test_limited_animation_stepped_cadence_bob_sea_and_sail_forward() -> None:
     ]
     # Stepped on_3s for dy and angle_deg across frames 0, 1, 2; changes at frame 3
     assert sail_frames[0][1] == sail_frames[1][1] == sail_frames[2][1], "sail_forward heave must hold on_3s (frames 0..2)"
-    assert sail_frames[0][3] == sail_frames[1][3] == sail_frames[2][3], "sail_forward roll must hold on_3s (frames 0..2)"
+    assert sail_frames[0][3] == sail_frames[1][3] == sail_frames[2][3], "sail_forward pitch must hold on_3s (frames 0..2)"
     assert sail_frames[3][1] != sail_frames[2][1], "sail_forward heave must step at frame 3 (on_3s)"
-    # Horizontal glide stays smooth and bounded to 120px
-    assert abs(abs(sail_frames[-1][0] - sail_frames[0][0]) - 120.0) < 1e-6
-    assert max(abs(x[1]) for x in sail_frames) <= 5.01
-    assert max(abs(x[3]) for x in sail_frames) <= 0.91
+    # Horizontal glide stays smooth and scales at 36 px/s (clamped [140, 340] px)
+    expected_span = max(140.0, min(340.0, 36.0 * dt))
+    assert abs(abs(sail_frames[-1][0] - sail_frames[0][0]) - expected_span) < 1e-6
+    assert max(abs(x[1]) for x in sail_frames) <= 9.01
+    assert max(abs(x[3]) for x in sail_frames) <= 1.91
     assert abs(sail_frames[0][2] - 1.00) < 1e-6
     assert abs(sail_frames[-1][2] - 1.015) < 1e-6
 
