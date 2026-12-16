@@ -363,14 +363,6 @@
       "min_active_fluid_buoyant_layers": 1,
       "require_moving_ship_and_fg_waves_in_sandwich": true,
       "error_codes": ["ERR_QA08_MARITIME_NO_MOTION", "ERR_QA08_SANDWICH_INCOMPLETE"]
-    },
-    "qa08_maritime_resolved_presets": {
-      "enabled": true,
-      "trigger_asset_tier": "maritime_sandwich_3layer",
-      "trigger_episode_tag": "maritime",
-      "min_active_fluid_buoyant_layers": 1,
-      "require_moving_ship_and_fg_waves_in_sandwich": true,
-      "error_codes": ["ERR_QA08_MARITIME_NO_MOTION", "ERR_QA08_SANDWICH_INCOMPLETE"]
     }
   },
   "anti_repetition": {

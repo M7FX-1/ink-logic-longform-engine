@@ -435,8 +435,10 @@
                 "enum": [
                   "bg",
                   "mid",
+                  "mid_ship",
                   "subject",
-                  "fg"
+                  "fg",
+                  "fg_waves"
                 ]
               },
               "image_ref": {

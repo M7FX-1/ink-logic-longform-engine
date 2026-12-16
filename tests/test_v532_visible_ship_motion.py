@@ -267,16 +267,27 @@ def test_fg_waves_tiling_geometry_full_1080p_and_narrow_strip() -> None:
     assert top_full == pytest.approx(0.0)
 
     # Narrow 1920x300 strip (old max(w/iw, h/ih) blew this up 3.6x to 6912x1080)
+    # Includes +6.0px bottom-edge heave overscan so -5.0px upward heave never exposes a bottom gap.
     dw_strip, dh_strip, top_strip = compute_wave_tile_geometry(1920, 300, 1920.0, 1080.0, user_scale=1.0, lz=1.0)
     assert dw_strip == pytest.approx(1920.0)
     assert dh_strip == pytest.approx(300.0)
-    assert top_strip == pytest.approx(780.0)  # Bottom-anchored cleanly
+    assert top_strip == pytest.approx(786.0)
+    # Peak upward heave (-5.0px) still covers bottom edge (y=1080)
+    _, dh_heave, top_heave = compute_wave_tile_geometry(1920, 300, 1920.0, 1080.0, user_scale=1.0, lz=1.0, dy=-5.0)
+    assert top_heave + dh_heave >= 1080.0 + 1.0 - 1e-6
 
-    # Narrow 960x180 strip fits width to 1920 without vertical blowup
-    dw_narrow, dh_narrow, top_narrow = compute_wave_tile_geometry(960, 180, 1920.0, 1080.0, user_scale=1.0, lz=1.0)
+    # Narrow 960x180 strip fits width to 1920 without vertical blowup and preserves aspect when user_scale < 1.0
+    dw_narrow, dh_narrow, top_narrow = compute_wave_tile_geometry(960, 180, 1920.0, 1080.0, user_scale=0.5, lz=1.0)
     assert dw_narrow == pytest.approx(1920.0)
     assert dh_narrow == pytest.approx(360.0)
-    assert top_narrow == pytest.approx(720.0)
+    assert top_narrow == pytest.approx(726.0)
+
+    # Vertical camera pan is neutralized on wave_scroll / wave_drift so waves stay anchored at bottom edge
+    cam_pan_y = CameraState(pan_x_px=0.0, pan_y_px=45.0, zoom=1.0)
+    _, dy_scroll, _, _ = compute_parallax_layer_transform(cam_pan_y, 1.25, "wave_scroll", 0.0, 1920.0, 1080.0, seed=0, u=0.0, dt=5.5, travel_dir="left")
+    _, dy_drift, _, _ = compute_parallax_layer_transform(cam_pan_y, 1.25, "wave_drift", 0.0, 1920.0, 1080.0, seed=0, u=0.0, dt=5.5, travel_dir="left")
+    assert abs(dy_scroll) <= 6.0
+    assert abs(dy_drift) <= 6.0
 
 
 # ---------------------------------------------------------------------------
@@ -416,8 +427,12 @@ def test_v532_constitution_schema_and_version_sync() -> None:
     cfg = json.loads((root / "constitution" / "constitution_config.json").read_text(encoding="utf-8"))
     assert "r12_maritime_motion" in cfg["physics"]
     assert cfg["physics"]["r12_maritime_motion"]["sail_forward_px_per_s"] == 36.0
-    assert "qa08_maritime_resolved_presets" in cfg["qa_gates"]
     assert "QA-08" in cfg["qa_gates"]
+    assert "qa08_maritime_resolved_presets" not in cfg["qa_gates"]
+
+    qa_schema = json.loads((root / "constitution" / "schemas" / "qa_report.schema.json").read_text(encoding="utf-8"))
+    assert "QA-08" in qa_schema["properties"]["gates"]["properties"]
+    assert "QA-08" not in qa_schema["properties"]["gates"]["required"]
 
     tl_schema = json.loads((root / "constitution" / "schemas" / "timeline.schema.json").read_text(encoding="utf-8"))
     layer_props = tl_schema["properties"]["scenes"]["items"]["properties"]["layers"]["items"]["properties"]
@@ -429,3 +444,53 @@ def test_v532_constitution_schema_and_version_sync() -> None:
     assert "QA-08" in doc
     assert "wave_scroll" in doc and "wave_drift" in doc
     assert len(doc.split()) <= int(cfg["constitution_doc"]["max_words"])
+
+
+def test_schema_accepts_mid_ship_and_fg_waves_roles_and_guards_fg_ship_preset() -> None:
+    """job_spec.schema.json must accept mid_ship/fg_waves roles, and fg+sail_forward must not count as fg_waves."""
+    spec_roles = _base_spec(
+        [
+            {
+                "scene_id": "S01_ROLES",
+                "layout_archetype": "full_bleed_diagram",
+                "asset_tier": "maritime_sandwich_3layer",
+                "duration_s": 5.5,
+                "narration": {"text": "The vessel rides the swell."},
+                "transition_out": {"situation_tag": "same_topic_continuation", "type": "hard_cut", "duration_ms": 0},
+                "movers": ["ship_body", "front_swell"],
+                "parallax_layers": [
+                    {"layer_id": "bg_ocean", "role": "bg", "image_ref": "builtin://bg.png", "depth_z": 0.25, "physics_class": "GROUNDED_STATIC", "motion_preset": "none"},
+                    {"layer_id": "ship_body", "role": "mid_ship", "image_ref": "builtin://ship.png", "depth_z": 0.60, "physics_class": "FLUID_BUOYANT", "motion_preset": "sail_forward", "facing_dir": "right"},
+                    {"layer_id": "front_swell", "role": "fg_waves", "image_ref": "builtin://waves.png", "depth_z": 1.25, "physics_class": "FLUID_BUOYANT", "motion_preset": "wave_scroll"},
+                ],
+            }
+        ],
+        episode_tags=["maritime"],
+    )
+    assert validate_job_spec(spec_roles) == []
+    r12 = validate_r12_and_limited_animation(spec_roles)
+    assert r12.passed is True
+    assert validate_qa08_maritime_motion(spec_roles, r12.resolved_layer_presets) == []
+
+    # A foreground layer with a ship preset (sail_forward) must NOT satisfy the fg_waves requirement
+    fg_ship_only = _base_spec(
+        [
+            {
+                "scene_id": "S02_FG_SHIP",
+                "layout_archetype": "full_bleed_diagram",
+                "asset_tier": "maritime_sandwich_3layer",
+                "duration_s": 5.5,
+                "narration": {"text": "Ship placed in fg without wave layer."},
+                "transition_out": {"situation_tag": "same_topic_continuation", "type": "hard_cut", "duration_ms": 0},
+                "movers": ["hero_hull"],
+                "parallax_layers": [
+                    {"layer_id": "bg", "role": "bg", "image_ref": "builtin://bg.png", "depth_z": 0.25, "physics_class": "GROUNDED_STATIC", "motion_preset": "none"},
+                    {"layer_id": "hero_hull", "role": "fg", "image_ref": "builtin://ship.png", "depth_z": 1.20, "physics_class": "FLUID_BUOYANT", "motion_preset": "sail_forward", "facing_dir": "right"},
+                ],
+            }
+        ],
+        episode_tags=["maritime"],
+    )
+    r12_fg = validate_r12_and_limited_animation(fg_ship_only)
+    assert r12_fg.passed is False
+    assert any("ERR_QA08_SANDWICH_INCOMPLETE" in v for v in r12_fg.violations)

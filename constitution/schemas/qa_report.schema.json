@@ -27,7 +27,8 @@
         "QA-04": { "$ref": "#/$defs/gate_result" },
         "QA-05": { "$ref": "#/$defs/gate_result" },
         "QA-06": { "$ref": "#/$defs/gate_result" },
-        "QA-07": { "$ref": "#/$defs/gate_result" }
+        "QA-07": { "$ref": "#/$defs/gate_result" },
+        "QA-08": { "$ref": "#/$defs/gate_result" }
       }
     },
     "proof_sheets": {

@@ -121,7 +121,12 @@ def _is_fg_waves_layer(row: dict[str, Any], raw_layer: dict[str, Any] | None = N
     lid = str(row.get("layer_id") or row.get("id") or "").strip().lower()
     preset = str(row.get("resolved_preset") or row.get("resolved_motion_preset") or "none").strip().lower()
     role = str((raw_layer or {}).get("role") or (raw_layer or {}).get("depth_plane") or "").strip().lower()
-    return ("wave" in lid) or (preset in _WAVE_PRESETS) or (role in ("fg", "foreground") and preset != "none")
+    return (
+        ("wave" in lid)
+        or (role == "fg_waves")
+        or (preset in _WAVE_PRESETS)
+        or (role in ("fg", "foreground") and preset != "none" and preset not in _SHIP_PRESETS)
+    )
 
 
 def validate_qa08_maritime_motion(
