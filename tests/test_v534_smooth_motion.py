@@ -17,7 +17,7 @@ from engine.policy.r12_physics import validate_qa08_maritime_motion, validate_r1
 
 def test_engine_version_is_534() -> None:
     """ENGINE_VERSION must be bumped to 5.3.4 to invalidate stale stepped-motion caches."""
-    assert ENGINE_VERSION == "5.3.4"
+    assert ENGINE_VERSION == "5.3.5"
 
 
 @pytest.mark.parametrize(

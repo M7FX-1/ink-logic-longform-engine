@@ -153,7 +153,7 @@ def test_callout_top_corner_and_fade_out_behavior() -> None:
 def test_documentary_camera_range_and_overscan() -> None:
     z0, _, _ = _eval_cinematic_camera(0.0, 5.0, {"camera_preset": "slow_zoom_in"}, 1, 1920.0, 1080.0)
     z1, _, _ = _eval_cinematic_camera(1.0, 5.0, {"camera_preset": "slow_zoom_in"}, 1, 1920.0, 1080.0)
-    assert abs(z0 - 1.00) < 1e-4 and abs(z1 - 1.12) < 1e-4
+    assert abs(z0 - 1.00) < 1e-4 and abs(z1 - 1.07) < 1e-4
 
     _, px0, _ = _eval_cinematic_camera(0.0, 5.0, {"camera_preset": "gentle_pan_left"}, 1, 1920.0, 1080.0)
     _, px1, _ = _eval_cinematic_camera(1.0, 5.0, {"camera_preset": "gentle_pan_left"}, 1, 1920.0, 1080.0)
