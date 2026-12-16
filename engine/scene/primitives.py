@@ -49,13 +49,16 @@ class CameraState:
     desaturate_bg: float = 0.0  # 0..1
     split_ratio: float | None = None
     pip_rect: tuple[float, float, float, float] | None = None  # normalized (x, y, w, h)
+    focus_x: float = 0.5  # normalized 0.0..1.0 focal target X
+    focus_y: float = 0.5  # normalized 0.0..1.0 focal target Y
 
 
 def eval_ken_burns_drift(u: float, dt: float, spec: dict[str, Any], seed: int) -> dict[str, float]:
-    """Mandatory baseline slow drift so zero frames remain pixel-identical > 2.5 s."""
+    """Mandatory baseline slow drift so zero frames remain pixel-identical > 2.5 s (capped to zoom_max)."""
     t = _clamp01(u)
-    z0 = float(spec.get("zoom_start", 1.0))
-    z1 = float(spec.get("zoom_end", 1.04))
+    zoom_cap = max(1.0, min(1.16, float(spec.get("zoom_max", 1.07))))
+    z0 = min(zoom_cap, float(spec.get("zoom_start", 1.0)))
+    z1 = min(zoom_cap, float(spec.get("zoom_end", 1.04)))
     dx = float(spec.get("pan_x_px", 18.0 * _hash_signed(seed, 101)))
     dy = float(spec.get("pan_y_px", 10.0 * _hash_signed(seed, 102)))
     return {
@@ -397,14 +400,52 @@ def layout_chapter_card_title(
     return lines, fitted_sz, fitted_widths
 
 
+CHAPTER_CARD_THEMES: frozenset[str] = frozenset(
+    {
+        "historical_parchment",
+        "engineering_blueprint",
+        "aerospace_classified",
+        "scientific_editorial",
+    }
+)
+
+
+def resolve_chapter_card_theme(
+    scene: dict[str, Any] | None = None,
+    episode_meta: dict[str, Any] | None = None,
+) -> str:
+    """Resolve chapter card visual theme from scene, episode_meta, or pillar auto-inference."""
+    sc = scene or {}
+    meta = episode_meta or {}
+    vdata = sc.get("visual_data") if isinstance(sc.get("visual_data"), dict) else {}
+    for candidate in (
+        sc.get("chapter_card_theme"),
+        vdata.get("chapter_card_theme"),
+        meta.get("chapter_card_theme"),
+    ):
+        c_str = str(candidate or "").strip().lower()
+        if c_str in CHAPTER_CARD_THEMES:
+            return c_str
+
+    pillar = str(meta.get("pillar") or sc.get("pillar") or "").strip().lower()
+    if pillar.startswith("r2") or any(k in pillar for k in ("engineering", "aerospace", "tech")):
+        return "engineering_blueprint"
+    if pillar.startswith("r1") or any(k in pillar for k in ("science", "scientific", "body", "brain")):
+        return "scientific_editorial"
+    return "historical_parchment"
+
+
 def render_chapter_card(
     canvas: Canvas2D,
     u: float,
     chapter_num: str,
     title: str,
     max_title_width_px: float | None = None,
+    theme: str = "historical_parchment",
+    chapter_art_rgba: np.ndarray | None = None,
+    has_custom_bg: bool = False,
 ) -> None:
-    """Centered animated editorial chapter/end card over warm parchment grain (no static flat fill)."""
+    """Centered animated theme-adaptive editorial chapter/end card with optional custom art compositing."""
     t = _clamp01(u)
     fade_in = min(1.0, t / 0.25) if t < 0.25 else 1.0
     fade_out = min(1.0, (1.0 - t) / 0.15) if t > 0.85 else 1.0
@@ -418,10 +459,130 @@ def render_chapter_card(
     h = float(canvas.height)
     center_x = w * 0.5
     center_y = h * 0.50 + subtle_drift_y
-    safe_w = float(max_title_width_px) if max_title_width_px is not None else min(w * CHAPTER_CARD_MEDALLION_SAFE_WIDTH_RATIO, h * 0.60)
+    eff_theme = str(theme or "historical_parchment").strip().lower()
+    if eff_theme not in CHAPTER_CARD_THEMES:
+        eff_theme = "historical_parchment"
 
-    # Soft translucent parchment wash (alpha=24) so underlying bg_paper grain remains visible & zooms smoothly
-    canvas.draw_rect(0.0, 0.0, w, h, fill=(244, 239, 230, 24))
+    safe_w = (
+        float(max_title_width_px)
+        if max_title_width_px is not None
+        else min(w * CHAPTER_CARD_MEDALLION_SAFE_WIDTH_RATIO, h * 0.60)
+    )
+
+    # 1. Optional custom chapter illustration composited cleanly inside the chapter card frame
+    if chapter_art_rgba is not None:
+        ih, iw = chapter_art_rgba.shape[:2]
+        if iw > 0 and ih > 0:
+            cover_s = max(w / float(iw), h / float(ih))
+            dw = iw * cover_s
+            dh = ih * cover_s
+            canvas.draw_image_rgba(
+                chapter_art_rgba,
+                (w - dw) * 0.5,
+                (h - dh) * 0.5,
+                dw,
+                dh,
+                alpha=0.92,
+            )
+            has_custom_bg = True
+
+    # 2. Theme-specific wash, drafting/editorial ornaments, and palette
+    if eff_theme == "engineering_blueprint":
+        wash_alpha = 52 if has_custom_bg else 44
+        canvas.draw_rect(0.0, 0.0, w, h, fill=(232, 240, 248, wash_alpha))
+        # Subtle architectural drafting grid & crisp geometric corner brackets
+        grid_col = (54, 96, 138, int(round(32 * alpha_f)))
+        step = max(60.0, round(w / 16.0))
+        gx = step
+        while gx < w:
+            canvas.draw_line(gx, 0.0, gx, h, stroke=grid_col, stroke_width=1.0)
+            gx += step
+        gy = step
+        while gy < h:
+            canvas.draw_line(0.0, gy, w, gy, stroke=grid_col, stroke_width=1.0)
+            gy += step
+
+        panel_w = min(w * 0.56, max(safe_w + 140.0, 620.0))
+        panel_h = min(h * 0.44, 340.0)
+        px = center_x - panel_w * 0.5
+        py = center_y - panel_h * 0.5
+        panel_fill = (242, 246, 250, int(round((224 if has_custom_bg else 188) * alpha_f)))
+        frame_col = (32, 74, 118, int(round(230 * alpha_f)))
+        canvas.draw_rect(px, py, panel_w, panel_h, fill=panel_fill, stroke=frame_col, stroke_width=2.5)
+        # Technical corner registration ticks
+        tick = 22.0 * (0.4 + 0.6 * ease)
+        for bx, sx in ((px - 10.0, 1.0), (px + panel_w + 10.0, -1.0)):
+            for by, sy in ((py - 10.0, 1.0), (py + panel_h + 10.0, -1.0)):
+                canvas.draw_line(bx, by, bx + sx * tick, by, stroke=frame_col, stroke_width=2.5)
+                canvas.draw_line(bx, by, bx, by + sy * tick, stroke=frame_col, stroke_width=2.5)
+
+        badge_color = (28, 92, 148, int(round(255 * alpha_f)))
+        ink_color = (20, 32, 48, int(round(255 * alpha_f)))
+        use_serif_title = False
+    elif eff_theme == "aerospace_classified":
+        wash_alpha = 112 if has_custom_bg else 210
+        canvas.draw_rect(0.0, 0.0, w, h, fill=(16, 22, 32, wash_alpha))
+        panel_w = min(w * 0.58, max(safe_w + 150.0, 640.0))
+        panel_h = min(h * 0.44, 340.0)
+        px = center_x - panel_w * 0.5
+        py = center_y - panel_h * 0.5
+        frame_col = (196, 162, 88, int(round(220 * alpha_f)))
+        canvas.draw_rect(
+            px,
+            py,
+            panel_w,
+            panel_h,
+            fill=(22, 30, 44, int(round(226 * alpha_f))),
+            stroke=frame_col,
+            stroke_width=2.5,
+        )
+        # Precision aerospace crosshairs at corners
+        tick = 24.0 * (0.4 + 0.6 * ease)
+        for bx, sx in ((px + 12.0, 1.0), (px + panel_w - 12.0, -1.0)):
+            for by, sy in ((py + 12.0, 1.0), (py + panel_h - 12.0, -1.0)):
+                canvas.draw_line(bx, by, bx + sx * tick, by, stroke=frame_col, stroke_width=2.0)
+                canvas.draw_line(bx, by, bx, by + sy * tick, stroke=frame_col, stroke_width=2.0)
+        badge_color = (224, 88, 64, int(round(255 * alpha_f)))
+        ink_color = (242, 245, 250, int(round(255 * alpha_f)))
+        use_serif_title = False
+    elif eff_theme == "scientific_editorial":
+        wash_alpha = 40 if has_custom_bg else 28
+        canvas.draw_rect(0.0, 0.0, w, h, fill=(246, 248, 250, wash_alpha))
+        if has_custom_bg:
+            panel_w = min(w * 0.54, max(safe_w + 120.0, 580.0))
+            panel_h = min(h * 0.42, 320.0)
+            canvas.draw_rounded_rect(
+                center_x - panel_w * 0.5,
+                center_y - panel_h * 0.5,
+                panel_w,
+                panel_h,
+                14.0,
+                fill=(248, 250, 252, int(round(218 * alpha_f))),
+                stroke=(44, 118, 132, int(round(180 * alpha_f))),
+                stroke_width=2.0,
+            )
+        badge_color = (38, 118, 132, int(round(255 * alpha_f)))
+        ink_color = (24, 34, 44, int(round(255 * alpha_f)))
+        use_serif_title = True
+    else:
+        # historical_parchment (classic warm parchment + brass/crimson ink)
+        canvas.draw_rect(0.0, 0.0, w, h, fill=(244, 239, 230, 36 if has_custom_bg else 24))
+        if has_custom_bg:
+            panel_w = min(w * 0.54, max(safe_w + 120.0, 580.0))
+            panel_h = min(h * 0.42, 320.0)
+            canvas.draw_rounded_rect(
+                center_x - panel_w * 0.5,
+                center_y - panel_h * 0.5,
+                panel_w,
+                panel_h,
+                16.0,
+                fill=(246, 240, 228, int(round(212 * alpha_f))),
+                stroke=(142, 108, 64, int(round(190 * alpha_f))),
+                stroke_width=2.5,
+            )
+        badge_color = (CRIMSON_INK[0], CRIMSON_INK[1], CRIMSON_INK[2], int(round(255 * alpha_f)))
+        ink_color = (INK_DARK[0], INK_DARK[1], INK_DARK[2], int(round(255 * alpha_f)))
+        use_serif_title = True
 
     lines, title_size, line_widths = layout_chapter_card_title(canvas, title, max_width_px=safe_w)
     max_line_w = max(line_widths) if line_widths else 0.0
@@ -429,28 +590,47 @@ def render_chapter_card(
     badge_text = chapter_num.upper().strip()
     badge_size = 26.0
     badge_w = canvas.measure_text_width(badge_text, size=badge_size, serif=False)
-    badge_color = (CRIMSON_INK[0], CRIMSON_INK[1], CRIMSON_INK[2], int(round(255 * alpha_f)))
-    ink_color = (INK_DARK[0], INK_DARK[1], INK_DARK[2], int(round(255 * alpha_f)))
 
     if len(lines) == 1:
         badge_y = center_y - 64.0
         top_rule_y = center_y - 98.0
         lower_rule_y = center_y + 54.0
         canvas.draw_text(badge_text, center_x - badge_w * 0.5, badge_y, size=badge_size, color=badge_color, serif=False)
-        canvas.draw_text(lines[0], center_x - line_widths[0] * 0.5, center_y + 18.0, size=title_size, color=ink_color, serif=True)
+        canvas.draw_text(
+            lines[0],
+            center_x - line_widths[0] * 0.5,
+            center_y + 18.0,
+            size=title_size,
+            color=ink_color,
+            serif=use_serif_title,
+        )
     else:
         line_height = title_size * 1.18
-        # Vertically center the 2-line title block cleanly inside the circular medallion
+        # Vertically center the 2-line title block cleanly inside the safe frame
         first_line_y = center_y - 8.0
         second_line_y = first_line_y + line_height
         badge_y = first_line_y - title_size * 0.95 - 24.0
         top_rule_y = badge_y - 32.0
         lower_rule_y = second_line_y + 34.0
         canvas.draw_text(badge_text, center_x - badge_w * 0.5, badge_y, size=badge_size, color=badge_color, serif=False)
-        canvas.draw_text(lines[0], center_x - line_widths[0] * 0.5, first_line_y, size=title_size, color=ink_color, serif=True)
-        canvas.draw_text(lines[1], center_x - line_widths[1] * 0.5, second_line_y, size=title_size, color=ink_color, serif=True)
+        canvas.draw_text(
+            lines[0],
+            center_x - line_widths[0] * 0.5,
+            first_line_y,
+            size=title_size,
+            color=ink_color,
+            serif=use_serif_title,
+        )
+        canvas.draw_text(
+            lines[1],
+            center_x - line_widths[1] * 0.5,
+            second_line_y,
+            size=title_size,
+            color=ink_color,
+            serif=use_serif_title,
+        )
 
-    # Progressive lower ink rule + top accent rule bounded cleanly inside the medallion
+    # Progressive lower rule + top accent rule bounded cleanly inside the safe width
     max_rule_half = min(safe_w * 0.44, max(140.0, max_line_w * 0.52 + 24.0))
     rule_half = max(12.0, max_rule_half * (0.12 + 0.88 * ease))
     canvas.draw_line(center_x - rule_half, lower_rule_y, center_x + rule_half, lower_rule_y, stroke=ink_color, stroke_width=3.0)
@@ -527,12 +707,18 @@ class ParallaxStack:
                 # slow_zoom_in / slow_zoom_out (1.00..1.12) animate smoothly without exposing borders
                 base_scale = self.overscan_scale if depth < 1.0 else 1.0
                 eff_zoom = max(base_scale, base_scale + (camera.zoom - 1.0))
-                max_pan_x = max(0.0, (eff_zoom - 1.0) * w * 0.48)
-                max_pan_y = max(0.0, (eff_zoom - 1.0) * h * 0.48)
-                dx = max(-max_pan_x, min(max_pan_x, (camera.pan_x_px + camera.rumble_dx) * depth))
-                dy = max(-max_pan_y, min(max_pan_y, (camera.pan_y_px + camera.rumble_dy) * depth))
-                canvas.translate(w * 0.5 + dx, h * 0.5 + dy)
+                fx = max(0.0, min(1.0, float(camera.focus_x)))
+                fy = max(0.0, min(1.0, float(camera.focus_y)))
+                piv_x = w * fx
+                piv_y = h * fy
+                min_pan_x = -max(0.0, (eff_zoom - 1.0) * (w - piv_x) * 0.96)
+                max_pan_x = max(0.0, (eff_zoom - 1.0) * piv_x * 0.96)
+                min_pan_y = -max(0.0, (eff_zoom - 1.0) * (h - piv_y) * 0.96)
+                max_pan_y = max(0.0, (eff_zoom - 1.0) * piv_y * 0.96)
+                dx = max(min_pan_x, min(max_pan_x, (camera.pan_x_px + camera.rumble_dx) * depth))
+                dy = max(min_pan_y, min(max_pan_y, (camera.pan_y_px + camera.rumble_dy) * depth))
+                canvas.translate(piv_x + dx, piv_y + dy)
                 canvas.scale(eff_zoom, eff_zoom)
-                canvas.translate(-w * 0.5, -h * 0.5)
+                canvas.translate(-piv_x, -piv_y)
             plane.draw_fn(canvas, u)
             canvas.restore()
