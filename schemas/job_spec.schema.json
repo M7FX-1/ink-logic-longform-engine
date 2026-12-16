@@ -23,6 +23,21 @@
       "minLength": 1,
       "pattern": "^[A-Za-z0-9._-]+$"
     },
+    "spec_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "spec_file_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "episode_tags": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
     "episode_meta": {
       "type": "object",
       "additionalProperties": false,
@@ -72,6 +87,21 @@
             "soft_srt_only",
             "soft_srt_plus_hook_callouts"
           ]
+        },
+        "spec_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "spec_file_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "episode_tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         }
       }
     },
@@ -405,8 +435,10 @@
                 "enum": [
                   "bg",
                   "mid",
+                  "mid_ship",
                   "subject",
-                  "fg"
+                  "fg",
+                  "fg_waves"
                 ]
               },
               "image_ref": {
@@ -577,6 +609,11 @@
               "parallax_float": {
                 "type": "boolean",
                 "default": false
+              },
+              "anchor_y": {
+                "type": "number",
+                "minimum": 0.0,
+                "maximum": 1.0
               }
             }
           }

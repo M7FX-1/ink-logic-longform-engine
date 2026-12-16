@@ -79,16 +79,160 @@ def _resolve_physics_class(layer: dict[str, Any]) -> tuple[str | None, bool]:
 
 
 def _iter_scenes(spec: dict[str, Any]) -> list[dict[str, Any]]:
-    chapters = spec.get("chapters")
-    if not isinstance(chapters, list):
-        return []
     scenes: list[dict[str, Any]] = []
-    for ch in chapters:
-        if isinstance(ch, dict) and isinstance(ch.get("scenes"), list):
-            for sc in ch["scenes"]:
-                if isinstance(sc, dict):
-                    scenes.append(sc)
+    chapters = spec.get("chapters")
+    if isinstance(chapters, list):
+        for ch in chapters:
+            if isinstance(ch, dict) and isinstance(ch.get("scenes"), list):
+                for sc in ch["scenes"]:
+                    if isinstance(sc, dict):
+                        scenes.append(sc)
+    if not scenes and isinstance(spec.get("chunks"), list):
+        for ch in spec["chunks"]:
+            if isinstance(ch, dict) and isinstance(ch.get("scenes"), list):
+                for sc in ch["scenes"]:
+                    if isinstance(sc, dict):
+                        scenes.append(sc)
+    if not scenes and isinstance(spec.get("scenes"), list):
+        for sc in spec["scenes"]:
+            if isinstance(sc, dict):
+                scenes.append(sc)
     return scenes
+
+
+_WAVE_PRESETS = frozenset({"wave_scroll", "wave_drift"})
+_SHIP_PRESETS = frozenset({"sail_forward", "bob_sea"})
+
+
+def _extract_episode_tags(spec_or_manifest: dict[str, Any]) -> set[str]:
+    tags: set[str] = set()
+    for container in (spec_or_manifest, spec_or_manifest.get("episode_meta")):
+        if isinstance(container, dict):
+            raw = container.get("episode_tags")
+            if isinstance(raw, list):
+                for t in raw:
+                    s = str(t).strip().lower()
+                    if s:
+                        tags.add(s)
+    return tags
+
+
+def _is_fg_waves_layer(row: dict[str, Any], raw_layer: dict[str, Any] | None = None) -> bool:
+    lid = str(row.get("layer_id") or row.get("id") or "").strip().lower()
+    preset = str(row.get("resolved_preset") or row.get("resolved_motion_preset") or "none").strip().lower()
+    role = str((raw_layer or {}).get("role") or (raw_layer or {}).get("depth_plane") or "").strip().lower()
+    return (
+        ("wave" in lid)
+        or (role == "fg_waves")
+        or (preset in _WAVE_PRESETS)
+        or (role in ("fg", "foreground") and preset != "none" and preset not in _SHIP_PRESETS)
+    )
+
+
+def validate_qa08_maritime_motion(
+    spec_or_manifest: dict[str, Any],
+    resolved_layer_presets: list[dict[str, Any]] | None = None,
+) -> list[str]:
+    """Blocking QA-08 gate: enforce active FLUID_BUOYANT motion and complete maritime_sandwich_3layer stacks.
+
+    Triggers when spec/manifest contains any `maritime_sandwich_3layer` scene OR `episode_tags` includes
+    `"maritime"`. Non-maritime specs return [] cleanly.
+    """
+    if not isinstance(spec_or_manifest, dict):
+        return []
+
+    scenes = _iter_scenes(spec_or_manifest)
+    sandwich_scenes = [
+        sc for sc in scenes if str(sc.get("asset_tier") or "").strip().lower() == "maritime_sandwich_3layer"
+    ]
+    tags = _extract_episode_tags(spec_or_manifest)
+    is_maritime = bool(sandwich_scenes) or ("maritime" in tags)
+    if not is_maritime:
+        return []
+
+    # Build resolved rows if not supplied
+    if resolved_layer_presets is None:
+        rows: list[dict[str, Any]] = []
+        for sc in scenes:
+            sid = str(sc.get("scene_id") or "<unknown>")
+            camera_only = bool(sc.get("camera_only", False))
+            has_movers = "movers" in sc and isinstance(sc.get("movers"), list)
+            movers_set = {str(m).strip() for m in (sc.get("movers") or []) if isinstance(m, str) and m.strip()}
+            for idx, ly in enumerate(sc.get("parallax_layers") or []):
+                if not isinstance(ly, dict):
+                    continue
+                lid = str(ly.get("id") or ly.get("layer_id") or f"layer_{idx}")
+                pclass, _ = _resolve_physics_class(ly)
+                req = str(ly.get("motion_preset") or "none").strip().lower() or "none"
+                in_mov = _layer_matches_movers(ly, movers_set) if has_movers else True
+                res = "none" if (camera_only or (has_movers and not in_mov)) else req
+                rows.append(
+                    {
+                        "scene_id": sid,
+                        "layer_id": lid,
+                        "physics_class": pclass,
+                        "resolved_preset": res,
+                    }
+                )
+    else:
+        rows = list(resolved_layer_presets)
+
+    violations: list[str] = []
+
+    # 1. At least one active FLUID_BUOYANT layer with non-"none" preset across the maritime episode
+    active_fluid = [
+        r
+        for r in rows
+        if str(r.get("physics_class") or "").strip().upper() == "FLUID_BUOYANT"
+        and str(r.get("resolved_preset") or r.get("resolved_motion_preset") or "none").strip().lower() != "none"
+    ]
+    if not active_fluid:
+        violations.append(
+            "ERR_QA08_MARITIME_NO_MOTION: maritime spec/manifest has 0 active FLUID_BUOYANT layers "
+            "with a non-'none' resolved motion_preset"
+        )
+
+    # 2. Every maritime_sandwich_3layer scene must have BOTH a moving ship layer AND a moving fg_waves layer
+    rows_by_scene: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        sid = str(r.get("scene_id") or "")
+        rows_by_scene.setdefault(sid, []).append(r)
+
+    for sc in sandwich_scenes:
+        sid = str(sc.get("scene_id") or "<unknown>")
+        sc_rows = rows_by_scene.get(sid, [])
+        raw_layers = [ly for ly in (sc.get("parallax_layers") or []) if isinstance(ly, dict)]
+        raw_by_id = {
+            str(ly.get("id") or ly.get("layer_id") or f"layer_{i}"): ly
+            for i, ly in enumerate(raw_layers)
+        }
+
+        moving_wave_ids: set[str] = set()
+        moving_ship_ids: set[str] = set()
+        for r in sc_rows:
+            pclass = str(r.get("physics_class") or "").strip().upper()
+            res = str(r.get("resolved_preset") or r.get("resolved_motion_preset") or "none").strip().lower()
+            if pclass != "FLUID_BUOYANT" or res == "none":
+                continue
+            lid = str(r.get("layer_id") or "")
+            raw_ly = raw_by_id.get(lid)
+            if _is_fg_waves_layer(r, raw_ly):
+                moving_wave_ids.add(lid)
+            elif res in _SHIP_PRESETS or (lid and "wave" not in lid.lower()):
+                moving_ship_ids.add(lid)
+
+        if not moving_ship_ids or not moving_wave_ids:
+            missing = []
+            if not moving_ship_ids:
+                missing.append("moving FLUID_BUOYANT ship layer")
+            if not moving_wave_ids:
+                missing.append("moving FLUID_BUOYANT fg_waves layer")
+            violations.append(
+                f"ERR_QA08_SANDWICH_INCOMPLETE: maritime_sandwich_3layer scene '{sid}' is missing "
+                + " and ".join(missing)
+            )
+
+    return violations
 
 
 def validate_r12_and_limited_animation(spec: dict[str, Any]) -> R12ValidationReport:
@@ -152,12 +296,17 @@ def validate_r12_and_limited_animation(spec: dict[str, Any]) -> R12ValidationRep
                 else "none"
             )
             if requested_preset in DIRECTIONAL_PRESETS:
-                if explicit_travel_dir in {"left", "right"}:
+                if explicit_travel_dir in {"left", "right", "toward", "away"}:
                     effective_travel_dir = explicit_travel_dir
                 elif facing_dir == "left":
                     effective_travel_dir = "right" if reverse_motion else "left"
                 elif facing_dir == "right":
                     effective_travel_dir = "left" if reverse_motion else "right"
+                elif facing_dir in {"toward", "away"}:
+                    if reverse_motion:
+                        effective_travel_dir = "away" if facing_dir == "toward" else "toward"
+                    else:
+                        effective_travel_dir = facing_dir
                 else:
                     effective_travel_dir = "left" if reverse_motion else "right"
             else:
@@ -264,6 +413,10 @@ def validate_r12_and_limited_animation(spec: dict[str, Any]) -> R12ValidationRep
                     "limited_animation_mode": limited_mode,
                 }
             )
+
+    qa08_violations = validate_qa08_maritime_motion(spec, resolved_layer_presets)
+    if qa08_violations:
+        violations.extend(qa08_violations)
 
     return R12ValidationReport(
         passed=len(violations) == 0,

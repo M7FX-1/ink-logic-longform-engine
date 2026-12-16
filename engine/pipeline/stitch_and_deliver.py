@@ -20,7 +20,12 @@ from engine.pipeline.render_chunk import (
     resolve_layer_facing_motion,
     resolve_layer_motion_preset,
 )
-from engine.qc.gates import compute_kiv_routing, evaluate_post_render_quality, run_full_qc_gates
+from engine.qc.gates import (
+    compute_kiv_routing,
+    evaluate_post_render_quality,
+    run_full_qc_gates,
+    validate_qa08_maritime_motion,
+)
 from engine.storage import GoogleDriveStorageBackend, StorageBackend, build_storage_backend
 from engine.transitions.compositor import stitch_with_transitions
 from engine.transitions.rules import TransitionRule
@@ -525,12 +530,18 @@ def run_stitch_and_deliver(
     grounded_static_violations = [
         str(item["qa_violation"]) for item in resolved_layer_presets if item.get("qa_violation")
     ]
-    post_gate_violations = [*post_gate.violations, *grounded_static_violations]
-    post_gate_passed = bool(post_gate.passed and not grounded_static_violations)
+    qa08_violations = validate_qa08_maritime_motion(manifest, resolved_layer_presets)
+    post_gate_violations = [*post_gate.violations, *grounded_static_violations, *qa08_violations]
+    post_gate_passed = bool(post_gate.passed and not grounded_static_violations and not qa08_violations)
 
     enforce_post_gate = bool(float(manifest.get("total_duration_s", 0.0)) >= 60.0)
     policy_ok = bool(manifest.get("policy_firewall", {}).get("passed", True))
-    effective_ok = policy_ok and (post_gate_passed or not enforce_post_gate) and not grounded_static_violations
+    effective_ok = (
+        policy_ok
+        and (post_gate_passed or not enforce_post_gate)
+        and not grounded_static_violations
+        and not qa08_violations
+    )
     kiv_verdict = compute_kiv_routing(qc_report, policy_passed=effective_ok)
 
     video_key = f"deliverables/{job_id}/{final_mp4.name}"
@@ -554,8 +565,20 @@ def run_stitch_and_deliver(
     file_size_mb = round(final_mp4.stat().st_size / (1024.0 * 1024.0), 3)
     speech_metrics = manifest.get("speech_metrics", {})
 
+    spec_version = (
+        manifest.get("spec_version")
+        or manifest.get("episode_meta", {}).get("spec_version")
+        or os.environ.get("SPEC_VERSION")
+    )
+    spec_file_id = (
+        manifest.get("spec_file_id")
+        or manifest.get("episode_meta", {}).get("spec_file_id")
+        or os.environ.get("SPEC_FILE_ID")
+        or os.environ.get("JOB_SPEC_DRIVE_ID")
+    )
     report = {
         "job_id": job_id,
+        "engine_version": manifest.get("engine_version"),
         "status": "SUCCESS" if qc_report.passed and effective_ok else "FAILED",
         "kiv_routing_recommendation": kiv_verdict,
         "error_code": qc_report.error_codes[0] if qc_report.error_codes else None,
@@ -610,9 +633,14 @@ def run_stitch_and_deliver(
             "r1_medical_firewall": "PASS"
             if manifest.get("policy_firewall", {}).get("r1_medical_firewall_pass", True)
             else "FAIL",
+            "qa08_maritime_motion": "PASS" if not qa08_violations else "FAIL",
         },
         "qc_details": qc_report.details,
     }
+    if spec_version:
+        report["spec_version"] = str(spec_version)
+    if spec_file_id:
+        report["spec_file_id"] = str(spec_file_id)
 
     report_path = out_dir / "render_report.json"
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")

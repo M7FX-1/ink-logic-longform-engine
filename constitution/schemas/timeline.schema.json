@@ -259,6 +259,8 @@
                     "suspension_jitter",
                     "bob_sea",
                     "sail_forward",
+                    "wave_scroll",
+                    "wave_drift",
                     "fly_across",
                     "float_air",
                     "bank_tilt",

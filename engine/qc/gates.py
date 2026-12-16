@@ -18,6 +18,7 @@ from engine.audio.qc import (
     measure_speech_modulation,
     probe_sample_rate,
 )
+from engine.policy.r12_physics import validate_qa08_maritime_motion as validate_qa08_maritime_motion
 
 KIVVerdict = Literal["PROCEED", "KIV", "REPAIR_OR_REJECT"]
 

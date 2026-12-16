@@ -6,6 +6,7 @@ import argparse
 import difflib
 import hashlib
 import json
+import os
 import re
 import wave
 from dataclasses import asdict
@@ -33,7 +34,7 @@ from engine.storage import GoogleDriveStorageBackend, StorageBackend, build_stor
 from engine.transitions.rules import compute_audio_sfx_placements, resolve_transition
 from engine.validate_spec import validate_job_spec_file
 
-ENGINE_VERSION = "5.3.1"
+ENGINE_VERSION = "5.3.2"
 
 
 def compute_chunk_hash(
@@ -607,6 +608,17 @@ def run_plan_and_audio(
         storage.upload(srt_path, f"jobs/{spec['job_id']}/episode.srt")
 
     words_per_sec = round(len(word_timings) / max(0.1, total_duration_s), 3)
+    spec_version = (
+        spec.get("spec_version")
+        or spec.get("episode_meta", {}).get("spec_version")
+        or os.environ.get("SPEC_VERSION")
+    )
+    spec_file_id = (
+        spec.get("spec_file_id")
+        or spec.get("episode_meta", {}).get("spec_file_id")
+        or os.environ.get("SPEC_FILE_ID")
+        or os.environ.get("JOB_SPEC_DRIVE_ID")
+    )
     manifest = {
         "engine_version": engine_version,
         "job_id": spec["job_id"],
@@ -633,6 +645,12 @@ def run_plan_and_audio(
         "sfx_placements": [asdict(p) for p in sfx_placements],
         "chunks": chunks,
     }
+    if spec_version:
+        manifest["spec_version"] = str(spec_version)
+    if spec_file_id:
+        manifest["spec_file_id"] = str(spec_file_id)
+    if isinstance(spec.get("episode_tags"), list):
+        manifest["episode_tags"] = spec["episode_tags"]
 
     manifest_path = work_dir / "plan_manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
@@ -666,6 +684,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     spec_path = args.spec_path
     if args.job_spec_drive_id:
+        os.environ.setdefault("SPEC_FILE_ID", str(args.job_spec_drive_id))
         if not isinstance(storage, GoogleDriveStorageBackend):
             storage = GoogleDriveStorageBackend(folder_id=args.drive_folder_id or "1oAmzebAFnokyPJGFq5aAkrT_oPkjwMOa")
         spec_path = Path(args.work_dir) / "job_spec.json"
