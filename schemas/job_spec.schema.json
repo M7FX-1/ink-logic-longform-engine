@@ -432,6 +432,11 @@
                 "required": [
                   "cel_sequence"
                 ]
+              },
+              {
+                "required": [
+                  "animated_gif"
+                ]
               }
             ],
             "properties": {
@@ -625,6 +630,9 @@
                 "type": "number",
                 "minimum": 0.0,
                 "maximum": 1.0
+              },
+              "animated_gif": {
+                "$ref": "#/$defs/animated_gif"
               }
             }
           }
@@ -724,6 +732,7 @@
           "type": "string",
           "enum": [
             "hero_anime_cel",
+            "hero_animated_gif",
             "hero_25d_parallax",
             "maritime_sandwich_3layer",
             "single_plate",
@@ -759,6 +768,9 @@
           "type": "number",
           "minimum": 1.0,
           "maximum": 1.16
+        },
+        "animated_gif": {
+          "$ref": "#/$defs/animated_gif"
         }
       }
     },
@@ -982,6 +994,67 @@
         },
         "sfx": {
           "type": "object"
+        }
+      }
+    },
+    "animated_gif": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "gif_ref"
+      ],
+      "properties": {
+        "gif_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "loop_mode": {
+          "type": "string",
+          "enum": [
+            "ping_pong",
+            "loop",
+            "once_hold"
+          ],
+          "default": "ping_pong"
+        },
+        "playback_speed": {
+          "type": "number",
+          "minimum": 0.25,
+          "maximum": 2.0,
+          "default": 1.0
+        },
+        "blend_mode": {
+          "type": "string",
+          "enum": [
+            "normal",
+            "multiply",
+            "auto_paper_blend"
+          ],
+          "default": "normal"
+        },
+        "fit_mode": {
+          "type": "string",
+          "enum": [
+            "cover",
+            "contain"
+          ],
+          "default": "cover"
+        },
+        "loop_crossfade_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 500,
+          "default": 150
+        },
+        "denoise_dither": {
+          "type": "boolean",
+          "default": true
+        },
+        "fallback_fps": {
+          "type": "number",
+          "minimum": 6.0,
+          "maximum": 30.0,
+          "default": 15.0
         }
       }
     }

@@ -98,7 +98,7 @@ jobs:
 
       - name: Verify skia-python, pycairo, cv2, ffmpeg, and rhubarb
         run: |
-          python -c "import skia, cairo, cv2, numpy, googleapiclient, soundfile; print('skia:', getattr(skia, '__version__', 'ok'), 'cairo:', cairo.version, 'cv2:', cv2.__version__)"
+          python -c "import skia, cairo, cv2, numpy, PIL, googleapiclient, soundfile; print('skia:', getattr(skia, '__version__', 'ok'), 'cairo:', cairo.version, 'cv2:', cv2.__version__, 'PIL:', PIL.__version__)"
           ffmpeg -version | sed -n '1,2p'
           rhubarb --version
 

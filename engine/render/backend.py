@@ -249,8 +249,16 @@ class Canvas2D(ABC):
         w: float | None = None,
         h: float | None = None,
         alpha: float = 1.0,
+        *,
+        cache_image: bool = True,
+        blend_mode: str = "normal",
+        high_quality_scale: bool = False,
     ) -> None:
         """Composite an RGBA uint8 (H, W, 4) image onto the canvas."""
+
+    def clear_image_cache(self) -> None:
+        """Release any backend-cached image handles."""
+        return None
 
     @abstractmethod
     def draw_text(
@@ -505,6 +513,9 @@ class SkiaCanvas2D(Canvas2D):
                 paint.setPathEffect(self._skia.TrimPathEffect.Make(0.0, t_clamped))
             self._canvas.drawPath(path, paint)
 
+    def clear_image_cache(self) -> None:
+        self._img_cache.clear()
+
     def draw_image_rgba(
         self,
         rgba_array: np.ndarray,
@@ -513,19 +524,42 @@ class SkiaCanvas2D(Canvas2D):
         w: float | None = None,
         h: float | None = None,
         alpha: float = 1.0,
+        *,
+        cache_image: bool = True,
+        blend_mode: str = "normal",
+        high_quality_scale: bool = False,
     ) -> None:
-        key = id(rgba_array)
         ih, iw = rgba_array.shape[:2]
-        img = self._img_cache.get(key)
-        if img is None:
+        if cache_image:
+            key = id(rgba_array)
+            img = self._img_cache.get(key)
+            if img is None:
+                arr = np.ascontiguousarray(rgba_array, dtype=np.uint8)
+                img = self._skia.Image.fromarray(arr, colorType=self._skia.ColorType.kRGBA_8888_ColorType)
+                self._img_cache[key] = img
+        else:
             arr = np.ascontiguousarray(rgba_array, dtype=np.uint8)
             img = self._skia.Image.fromarray(arr, colorType=self._skia.ColorType.kRGBA_8888_ColorType)
-            self._img_cache[key] = img
+
         dst_w = float(w if w is not None else iw)
         dst_h = float(h if h is not None else ih)
         rect = self._skia.Rect.MakeXYWH(float(x), float(y), dst_w, dst_h)
-        if alpha < 0.999:
+
+        is_multiply = str(blend_mode or "normal").strip().lower() == "multiply"
+        need_paint = (alpha < 0.999) or is_multiply
+        paint = None
+        if need_paint:
             paint = self._skia.Paint(Alphaf=max(0.0, min(1.0, float(alpha))))
+            if is_multiply:
+                paint.setBlendMode(self._skia.BlendMode.kMultiply)
+
+        if high_quality_scale and hasattr(self._skia, "SamplingOptions") and hasattr(self._skia, "CubicResampler"):
+            sampling = self._skia.SamplingOptions(self._skia.CubicResampler.CatmullRom())
+            if paint is not None:
+                self._canvas.drawImageRect(img, rect, sampling, paint)
+            else:
+                self._canvas.drawImageRect(img, rect, sampling)
+        elif paint is not None:
             self._canvas.drawImageRect(img, rect, paint=paint)
         else:
             self._canvas.drawImageRect(img, rect)
@@ -851,7 +885,12 @@ class CairoCanvas2D(Canvas2D):
         w: float | None = None,
         h: float | None = None,
         alpha: float = 1.0,
+        *,
+        cache_image: bool = True,
+        blend_mode: str = "normal",
+        high_quality_scale: bool = False,
     ) -> None:
+        _ = cache_image
         arr = np.ascontiguousarray(rgba_array, dtype=np.uint8)
         ih, iw = arr.shape[:2]
         a_mult = max(0.0, min(1.0, float(alpha)))
@@ -868,9 +907,13 @@ class CairoCanvas2D(Canvas2D):
         dst_w = float(w if w is not None else iw)
         dst_h = float(h if h is not None else ih)
         self._ctx.save()
+        if str(blend_mode or "normal").strip().lower() == "multiply":
+            self._ctx.set_operator(self._cairo.OPERATOR_MULTIPLY)
         self._ctx.translate(float(x), float(y))
         self._ctx.scale(dst_w / iw, dst_h / ih)
         self._ctx.set_source_surface(img_surf, 0.0, 0.0)
+        if high_quality_scale and hasattr(self._cairo, "FILTER_BEST"):
+            self._ctx.get_source().set_filter(self._cairo.FILTER_BEST)
         self._ctx.paint()
         self._ctx.restore()
 

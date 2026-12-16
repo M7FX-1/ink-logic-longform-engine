@@ -421,7 +421,7 @@ def test_qa08_fails_on_no_maritime_motion_and_incomplete_sandwich() -> None:
 
 def test_v532_constitution_schema_and_version_sync() -> None:
     """ENGINE_VERSION, timeline.schema.json, constitution_config.json, and constitution doc must stay in sync."""
-    assert ENGINE_VERSION == "5.3.5"
+    assert ENGINE_VERSION == "5.4.0"
     root = Path(__file__).resolve().parents[1]
 
     cfg = json.loads((root / "constitution" / "constitution_config.json").read_text(encoding="utf-8"))
