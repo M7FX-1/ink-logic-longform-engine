@@ -34,7 +34,7 @@ from engine.storage import GoogleDriveStorageBackend, StorageBackend, build_stor
 from engine.transitions.rules import compute_audio_sfx_placements, resolve_transition
 from engine.validate_spec import validate_job_spec_file
 
-ENGINE_VERSION = "5.3.3"
+ENGINE_VERSION = "5.3.4"
 FINAL_SCENE_TRAILING_HOLD_S = 0.5
 
 
