@@ -735,28 +735,27 @@ def test_limited_animation_stepped_cadence_bob_sea_and_sail_forward() -> None:
     cam = CameraState(zoom=1.0, pan_x_px=0.0, pan_y_px=0.0)
     dt = 5.25
 
-    # bob_sea: v5.3.2 stepped on_2s (frames 0..1 identical, changes at frame 2; +-12px heave, +-2.4 deg pitch, +-8px surge)
+    # bob_sea: v5.3.4 smooth 30fps on_1s heavy-vessel swell (~4.55s period; +-9px heave, +-1.5 deg pitch, +-4.5px surge)
     bob_frames = [
         compute_parallax_layer_transform(cam, 1.12, "bob_sea", f / 30.0, 1920.0, 1080.0, seed=7, u=(f / 30.0) / dt, dt=dt)
-        for f in range(120)
+        for f in range(150)
     ]
-    assert bob_frames[0] == bob_frames[1], "bob_sea must hold across on_2s (frames 0..1)"
-    assert bob_frames[2] != bob_frames[1], "bob_sea must step on frame 2 (on_2s)"
-    assert max(abs(x[1]) for x in bob_frames) <= 12.01
-    assert max(abs(x[3]) for x in bob_frames) <= 2.41
-    assert max(abs(x[0]) for x in bob_frames) <= 8.01
+    assert bob_frames[0] != bob_frames[1], "v5.3.4 bob_sea must interpolate smoothly every frame (on_1s)"
+    assert bob_frames[2] != bob_frames[1], "v5.3.4 bob_sea must interpolate smoothly every frame (on_1s)"
+    assert max(abs(x[1]) for x in bob_frames) <= 9.01
+    assert max(abs(x[3]) for x in bob_frames) <= 1.51
+    assert max(abs(x[0]) for x in bob_frames) <= 4.51
 
-    # sail_forward: v5.3.2 ~36 px/s glide (5.25s -> 189px), stepped on_3s heave (+-9px)/pitch (+-1.9 deg), minimal zoom
+    # sail_forward: v5.3.4 ~36 px/s glide (5.25s -> 189px), smooth on_1s heave (+-9px)/pitch (+-1.9 deg), minimal zoom
     sail_frames = [
         compute_parallax_layer_transform(
             cam, 1.12, "sail_forward", f / 30.0, 1920.0, 1080.0, seed=7, u=(f / 30.0) / dt, dt=dt, facing_dir="left"
         )
         for f in range(int(round(dt * 30)) + 1)
     ]
-    # Stepped on_3s for dy and angle_deg across frames 0, 1, 2; changes at frame 3
-    assert sail_frames[0][1] == sail_frames[1][1] == sail_frames[2][1], "sail_forward heave must hold on_3s (frames 0..2)"
-    assert sail_frames[0][3] == sail_frames[1][3] == sail_frames[2][3], "sail_forward pitch must hold on_3s (frames 0..2)"
-    assert sail_frames[3][1] != sail_frames[2][1], "sail_forward heave must step at frame 3 (on_3s)"
+    # Smooth on_1s for dy and angle_deg across consecutive frames
+    assert sail_frames[0][1] != sail_frames[1][1] and sail_frames[1][1] != sail_frames[2][1], "v5.3.4 sail_forward heave must be smooth on_1s"
+    assert sail_frames[0][3] != sail_frames[1][3] and sail_frames[1][3] != sail_frames[2][3], "v5.3.4 sail_forward pitch must be smooth on_1s"
     # Horizontal glide stays smooth and scales at 36 px/s (clamped [140, 340] px)
     expected_span = max(140.0, min(340.0, 36.0 * dt))
     assert abs(abs(sail_frames[-1][0] - sail_frames[0][0]) - expected_span) < 1e-6
@@ -765,14 +764,13 @@ def test_limited_animation_stepped_cadence_bob_sea_and_sail_forward() -> None:
     assert abs(sail_frames[0][2] - 1.00) < 1e-6
     assert abs(sail_frames[-1][2] - 1.015) < 1e-6
 
-    # pendulum_sway, float_air, spin_dial also step on_3s
+    # pendulum_sway, float_air, spin_dial also run smoothly on_1s in v5.3.4
     for preset in ("pendulum_sway", "float_air", "spin_dial"):
         p_frames = [
             compute_parallax_layer_transform(cam, 1.0, preset, f / 30.0, 1920.0, 1080.0, seed=11, u=(f / 30.0) / dt, dt=dt)
             for f in range(6)
         ]
-        assert p_frames[0] == p_frames[1] == p_frames[2], f"{preset} must hold on_3s across frames 0..2"
-        assert p_frames[3] != p_frames[2], f"{preset} must step at frame 3 (on_3s)"
+        assert p_frames[0] != p_frames[1] and p_frames[1] != p_frames[2], f"v5.3.4 {preset} must interpolate smoothly on_1s"
 
 
 # ---------------------------------------------------------------------------
