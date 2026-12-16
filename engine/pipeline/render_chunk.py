@@ -499,6 +499,7 @@ def compute_parallax_layer_transform(
     flippable: bool = True,
     reverse_motion: bool = False,
     ground_locked: bool = False,
+    step_frames: int = 1,
 ) -> tuple[float, float, float, float]:
     """Compute (dx_px, dy_px, zoom, angle_deg) for a 2.5D parallax layer at depth_z in [0.0, 1.4].
 
@@ -534,10 +535,15 @@ def compute_parallax_layer_transform(
     phase = (abs(int(seed)) % 100) * 0.0628
     u_prog = max(0.0, min(1.0, float(u) if u is not None else (max(0.0, float(t_s)) / max(0.1, float(dt)))))
     e_prog = ease_in_out_cubic(u_prog)
-    # Quantized Limited Animation clocks: on_2s (15 fps), on_3s (10 fps), on_4s (7.5 fps) at 30fps
-    t_on2s = math.floor(float(t_s) * 15.0 + 1e-9) / 15.0
-    t_on3s = math.floor(float(t_s) * 10.0 + 1e-9) / 10.0
-    t_on4s = math.floor(float(t_s) * 7.5 + 1e-9) / 7.5
+    # v5.3.4 smooth 30fps (on_1s, step_frames=1) clock for all continuous transform presets so
+    # vehicles/fluids/props interpolate cleanly every frame against the 30fps camera without stair-step jitter.
+    # Anime stepped cadences (on_2s/on_3s/on_4s) remain strictly on cel_sequence frame animation.
+    step_n = max(1, int(step_frames))
+    if step_n == 1:
+        t_motion = float(t_s)
+    else:
+        step_hz = 30.0 / float(step_n)
+        t_motion = math.floor(float(t_s) * step_hz + 1e-9) / step_hz
     dt_eff = max(0.1, float(dt))
     scale_x = float(canvas_w) / 1920.0
     smoothstep_u = u_prog * u_prog * (3.0 - 2.0 * u_prog)
@@ -556,12 +562,12 @@ def compute_parallax_layer_transform(
         angle_deg += dir_sign * (-2.5 + 4.0 * e_prog)
         layer_zoom *= 0.94 + 0.13 * e_prog
     elif preset == "sail_forward":
-        # v5.3.2 unmistakable documentary sailing: ~36 px/s clamped [140, 340] px on 1920w,
-        # blended linear+smoothstep curve (0.70*t + 0.30*smoothstep(t)), coupled buoyancy heave +-9px
-        # and pitch +-1.9 deg (+pi/2 phase offset). Neutralize horizontal camera pan so pan_left/right
+        # v5.3.4 smooth 30fps (on_1s) documentary sailing: ~36 px/s clamped [140, 340] px on 1920w,
+        # blended linear+smoothstep curve (0.70*t + 0.30*smoothstep(t)), smooth 4.0s-period coupled buoyancy
+        # heave +-9px and pitch +-1.9 deg (+pi/2 phase offset). Neutralize horizontal camera pan so pan_left/right
         # never cancels or reverses net screen-space sailing direction.
         sail_prog = 0.70 * u_prog + 0.30 * smoothstep_u
-        buoyancy_phase = 2.0 * math.pi * 0.30 * t_on3s + phase
+        buoyancy_phase = 2.0 * math.pi * 0.25 * t_motion + phase
         dy += 9.0 * math.sin(buoyancy_phase)
         pitch_sign = dir_sign if dir_sign != 0.0 else 1.0
         angle_deg += pitch_sign * (1.9 * math.sin(buoyancy_phase + math.pi * 0.5))
@@ -592,29 +598,30 @@ def compute_parallax_layer_transform(
             tug = 1.0
         base_haul = -90.0 + 180.0 * e_prog
         dx += base_haul + 24.0 * (tug - 0.5)
-        dy += 10.0 * math.sin(2.0 * math.pi * 0.42 * t_s + phase)
+        dy += 10.0 * math.sin(2.0 * math.pi * 0.42 * t_motion + phase)
     elif preset == "bob_sea":
-        # v5.3.2 upgraded on_2s heavy-vessel swell: +-12px heave, +-2.4 deg pitch (+pi/2 phase), +-8px orbital surge
-        bob_phase = 2.0 * math.pi * 0.32 * t_on2s + phase
-        dy += 12.0 * math.sin(bob_phase)
-        angle_deg += 2.4 * math.sin(bob_phase + math.pi * 0.5)
-        dx += 8.0 * math.sin(bob_phase + math.pi * 0.5) * scale_x
+        # v5.3.4 smooth 30fps (on_1s) majestic heavy-vessel swell (~4.55s period / 0.22 Hz):
+        # +-9px heave, +-1.5 deg pitch (+pi/2 phase), +-4.5px gentle orbital surge (zero stepped trembling)
+        bob_phase = 2.0 * math.pi * 0.22 * t_motion + phase
+        dy += 9.0 * math.sin(bob_phase)
+        angle_deg += 1.5 * math.sin(bob_phase + math.pi * 0.5)
+        dx += 4.5 * math.sin(bob_phase + math.pi * 0.5) * scale_x
     elif preset == "float_air":
-        # Limited Animation stepped on_3s aerial float
-        dy += 24.0 * math.sin(2.0 * math.pi * 0.28 * t_on3s + phase)
-        dx += 32.0 * math.cos(2.0 * math.pi * 0.19 * t_on3s + phase)
-        angle_deg += 2.2 * math.sin(2.0 * math.pi * 0.24 * t_on3s + phase + 0.2)
+        # Smooth 30fps (on_1s) aerial float
+        dy += 24.0 * math.sin(2.0 * math.pi * 0.28 * t_motion + phase)
+        dx += 32.0 * math.cos(2.0 * math.pi * 0.19 * t_motion + phase)
+        angle_deg += 2.2 * math.sin(2.0 * math.pi * 0.24 * t_motion + phase + 0.2)
     elif preset == "pendulum_sway":
-        # Limited Animation stepped on_3s pendulum swing
-        angle_deg += 5.5 * math.sin(2.0 * math.pi * 0.35 * t_on3s + phase)
+        # Smooth 30fps (on_1s) pendulum swing
+        angle_deg += 5.5 * math.sin(2.0 * math.pi * 0.35 * t_motion + phase)
     elif preset == "spin_dial":
-        # Limited Animation stepped on_3s orbital rock +-5.0 deg + subtle float +-8px (never flips Earth/Mars diagrams upside-down)
-        angle_deg += 5.0 * math.sin(2.0 * math.pi * 0.18 * t_on3s + phase)
-        dy += 8.0 * math.sin(2.0 * math.pi * 0.25 * t_on3s + phase)
+        # Smooth 30fps (on_1s) orbital rock +-5.0 deg + subtle float +-8px (never flips Earth/Mars diagrams upside-down)
+        angle_deg += 5.0 * math.sin(2.0 * math.pi * 0.18 * t_motion + phase)
+        dy += 8.0 * math.sin(2.0 * math.pi * 0.25 * t_motion + phase)
     elif preset in ("wave_scroll", "wave_drift"):
-        # v5.3.2 foreground wave occluder: ~58 px/s (wave_scroll) / ~40 px/s (wave_drift) counter-scroll,
-        # heave +-5px (<= 6px), 180 deg out of phase with ship heave. Neutralize horizontal camera pan so
-        # camera pan never reverses foreground wave counter-scroll.
+        # v5.3.4 smooth 30fps (on_1s) foreground wave occluder: ~58 px/s (wave_scroll) / ~40 px/s (wave_drift)
+        # counter-scroll, heave +-5px (<= 6px), 180 deg out of phase with ship heave. Neutralize horizontal
+        # camera pan so camera pan never reverses foreground wave counter-scroll.
         tdir_w = str(travel_dir or "none").strip().lower()
         if tdir_w == "right":
             wave_dir = 1.0
@@ -624,10 +631,10 @@ def compute_parallax_layer_transform(
             wave_dir = 1.0 if reverse_motion else -1.0
         if preset == "wave_scroll":
             dx = cam.rumble_dx * pan_z + wave_dir * (58.0 * dt_eff * u_prog * scale_x)
-            dy = cam.rumble_dy * pan_z + 5.0 * math.sin(2.0 * math.pi * 0.30 * t_on3s + phase + math.pi)
+            dy = cam.rumble_dy * pan_z + 5.0 * math.sin(2.0 * math.pi * 0.25 * t_motion + phase + math.pi)
         else:
             dx = cam.rumble_dx * pan_z + wave_dir * (40.0 * dt_eff * u_prog * scale_x)
-            dy = cam.rumble_dy * pan_z + 5.0 * math.sin(2.0 * math.pi * 0.32 * t_on2s + phase + math.pi)
+            dy = cam.rumble_dy * pan_z + 5.0 * math.sin(2.0 * math.pi * 0.22 * t_motion + phase + math.pi)
 
     return dx, dy, layer_zoom, angle_deg
 
