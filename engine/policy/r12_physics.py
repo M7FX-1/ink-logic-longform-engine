@@ -60,6 +60,16 @@ def _layer_matches_movers(layer: dict[str, Any], movers_set: set[str]) -> bool:
     if layer.get("cel_sequence"):
         candidates.add("cel_sequence")
 
+    agif = layer.get("animated_gif")
+    if isinstance(agif, dict) and agif.get("gif_ref"):
+        candidates.add("animated_gif")
+        gref = str(agif["gif_ref"]).strip()
+        if gref:
+            candidates.add(gref)
+            gbase = _basename(gref)
+            if gbase:
+                candidates.add(gbase)
+
     return bool(candidates & movers_set)
 
 
@@ -253,7 +263,8 @@ def validate_r12_and_limited_animation(spec: dict[str, Any]) -> R12ValidationRep
         raw_layers = scene.get("parallax_layers")
         parallax_layers = [ly for ly in raw_layers if isinstance(ly, dict)] if isinstance(raw_layers, list) else []
         scene_has_cel = bool(scene.get("cel_sequence")) or any(bool(ly.get("cel_sequence")) for ly in parallax_layers)
-        is_single_plate = (len(parallax_layers) == 0) and (not scene_has_cel)
+        scene_has_gif = bool(scene.get("animated_gif")) or any(bool(ly.get("animated_gif")) for ly in parallax_layers)
+        is_single_plate = (len(parallax_layers) == 0) and (not scene_has_cel) and (not scene_has_gif)
 
         # single_plate Motion Discipline
         if is_single_plate and movers_set:
@@ -273,14 +284,17 @@ def validate_r12_and_limited_animation(spec: dict[str, Any]) -> R12ValidationRep
 
         for idx, layer in enumerate(parallax_layers):
             layer_id = str(layer.get("id") or layer.get("layer_id") or f"layer_{idx}")
+            agif = layer.get("animated_gif") if isinstance(layer.get("animated_gif"), dict) else None
             asset_ref = str(
                 layer.get("asset_ref")
                 or layer.get("image_ref")
+                or (agif.get("gif_ref") if agif else None)
                 or ("cel_sequence" if layer.get("cel_sequence") else "")
             )
             physics_class, explicit_physics = _resolve_physics_class(layer)
             requested_preset = str(layer.get("motion_preset") or "none").strip().lower()
             has_cel = bool(layer.get("cel_sequence"))
+            has_gif = bool(agif and agif.get("gif_ref"))
             in_movers = _layer_matches_movers(layer, movers_set) if has_movers_field else False
 
             facing_dir = str(layer.get("facing_dir") or "none").strip().lower()
@@ -390,6 +404,8 @@ def validate_r12_and_limited_animation(spec: dict[str, Any]) -> R12ValidationRep
             # 6. Limited Animation mode audit label
             if camera_only:
                 limited_mode = "camera_only"
+            elif has_gif and (not has_movers_field or in_movers):
+                limited_mode = "animated_gif"
             elif has_cel and (not has_movers_field or in_movers):
                 limited_mode = "cel_sequence"
             elif has_movers_field:
