@@ -34,7 +34,8 @@ from engine.storage import GoogleDriveStorageBackend, StorageBackend, build_stor
 from engine.transitions.rules import compute_audio_sfx_placements, resolve_transition
 from engine.validate_spec import validate_job_spec_file
 
-ENGINE_VERSION = "5.3.2"
+ENGINE_VERSION = "5.3.3"
+FINAL_SCENE_TRAILING_HOLD_S = 0.5
 
 
 def compute_chunk_hash(
@@ -466,6 +467,14 @@ def run_plan_and_audio(
         else:
             raise RuntimeError(f"ERR_TTS_FAILED: Unsupported voice.engine '{voice_engine}'")
 
+    audio_duration_s = round(sum(float(sc["duration_s"]) for sc in all_scenes), 4)
+    if all_scenes and not allow_synthetic_test_audio:
+        last_sc = all_scenes[-1]
+        old_last_dur = float(last_sc["duration_s"])
+        new_last_dur = round(old_last_dur + FINAL_SCENE_TRAILING_HOLD_S, 4)
+        last_sc["duration_s"] = new_last_dur
+        _stretch_scene_effects(last_sc, old_last_dur, new_last_dur)
+
     # Govern effects & apply 4-tier CPU degradation per scene
     max_tier_used = 0
     cursor_s = 0.0
@@ -529,7 +538,7 @@ def run_plan_and_audio(
         voice_wav=narration_wav,
         output_m4a=master_m4a,
         word_timings=word_timings,
-        duration_s=total_duration_s,
+        duration_s=audio_duration_s,
         sfx_events=sfx_events,
     )
     speech_mod = measure_speech_modulation(master_m4a)

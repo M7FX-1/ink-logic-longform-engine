@@ -25,7 +25,7 @@ from engine.validate_spec import validate_job_spec
 
 
 def test_engine_version_is_v532() -> None:
-    assert ENGINE_VERSION == "5.3.2"
+    assert ENGINE_VERSION == "5.3.3"
 
 
 def test_chapter_card_title_wrapping_and_medallion_safe_bounds() -> None:
