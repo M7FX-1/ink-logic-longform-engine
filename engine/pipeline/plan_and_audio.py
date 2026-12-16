@@ -34,8 +34,10 @@ from engine.storage import GoogleDriveStorageBackend, StorageBackend, build_stor
 from engine.transitions.rules import compute_audio_sfx_placements, resolve_transition
 from engine.validate_spec import validate_job_spec_file
 
-ENGINE_VERSION = "5.3.4"
+ENGINE_VERSION = "5.3.5"
 FINAL_SCENE_TRAILING_HOLD_S = 0.5
+STAGE1_MAX_SCENE_DURATION_S = 7.50
+STAGE1_SAFE_SCENE_TARGET_S = 7.40
 
 
 def compute_chunk_hash(
@@ -170,6 +172,122 @@ def align_script_words_to_whisper_timings(
     return out
 
 
+def rebalance_scene_boundaries(
+    boundaries: list[float],
+    scenes: Sequence[dict[str, Any]],
+    *,
+    safe_max_s: float = STAGE1_SAFE_SCENE_TARGET_S,
+    min_scene_s: float = 1.2,
+    chapter_min_s: float = 1.8,
+    chapter_target_max_s: float = 2.15,
+) -> list[float]:
+    """Clamp chapter cards safely and rebalance aligned boundaries so no scene breaches safe_max_s.
+
+    Prevents chapter-card clamping from dumping excess duration into the following scene
+    beyond safe_max_s (7.40s) and cascades/borrows headroom across neighboring scenes when needed.
+    """
+    b = [float(x) for x in boundaries]
+    n = len(scenes)
+    if n <= 1 or len(b) != n + 1:
+        return b
+
+    # 1. Enforce tight 1.8-2.15 s duration on editorial chapter cards WITHOUT pushing next scene > safe_max_s
+    for idx, sc in enumerate(scenes[:-1]):
+        if sc.get("layout_archetype") == "chapter_card_editorial":
+            cur_d = b[idx + 1] - b[idx]
+            target_d = max(chapter_min_s, min(chapter_target_max_s, cur_d))
+            max_next = b[idx + 2] - 0.8
+            desired_b = min(max_next, b[idx] + target_d)
+            min_b_for_next = b[idx + 2] - safe_max_s
+            if desired_b < min_b_for_next:
+                # First try cascading excess forward into scene idx+2 if it has headroom
+                if idx + 2 < n:
+                    next2_dur = b[idx + 3] - b[idx + 2]
+                    headroom = max(0.0, safe_max_s - next2_dur)
+                    shift = min(min_b_for_next - desired_b, headroom)
+                    if shift > 0.0:
+                        # Shift b[idx+2] left (giving idx+2 more time, shrinking idx+1)
+                        # Wait: moving b[idx+2] left shrinks idx+1 (b[idx+2]-b[idx+1]) and grows idx+2 (b[idx+3]-b[idx+2])
+                        b[idx + 2] = round(b[idx + 2] - shift, 4)
+                        min_b_for_next = b[idx + 2] - safe_max_s
+                # Cap chapter-card reduction so next scene stays <= safe_max_s (never lengthen chapter card)
+                safe_b = min(b[idx + 1], max(desired_b, min_b_for_next))
+                b[idx + 1] = round(safe_b, 4)
+            else:
+                b[idx + 1] = round(desired_b, 4)
+
+    # 2. Target trailing editorial end-card (scenes[-1]) at 1.8-2.4s while keeping preceding scenes in [1.2s, 7.45s]
+    if n >= 2 and scenes[-1].get("layout_archetype") == "chapter_card_editorial":
+        end_idx = n - 1
+        target_end_d = min(2.4, max(1.8, float(scenes[-1].get("duration_s", 2.4))))
+        desired_b = b[end_idx + 1] - target_end_d
+        prev_dur = desired_b - b[end_idx - 1]
+        if 1.2 <= prev_dur <= 7.45:
+            b[end_idx] = round(desired_b, 4)
+        elif prev_dur > 7.45 and n >= 3:
+            overflow = prev_dur - 7.35
+            prev2_dur = b[end_idx - 1] - b[end_idx - 2]
+            headroom = max(0.0, 7.35 - prev2_dur)
+            shift_prev2 = min(overflow, headroom)
+            b[end_idx - 1] = round(b[end_idx - 1] + shift_prev2, 4)
+            b[end_idx] = round(min(desired_b, b[end_idx - 1] + safe_max_s), 4)
+        elif prev_dur > 7.45:
+            b[end_idx] = round(min(desired_b, b[end_idx - 1] + safe_max_s), 4)
+        elif prev_dur < 1.2:
+            b[end_idx] = round(max(b[end_idx - 1] + 1.2, desired_b), 4)
+
+    # 3. General post-alignment rebalancing pass: absorb any scene > safe_max_s into adjacent headroom
+    for _pass in range(4):
+        changed = False
+        for i in range(n):
+            dur_i = b[i + 1] - b[i]
+            if dur_i <= safe_max_s + 1e-6:
+                continue
+            excess = dur_i - safe_max_s
+            # Try spilling excess to the next scene (i + 1) by moving b[i + 1] left
+            if i + 1 < n and excess > 1e-6:
+                nxt_cap = safe_max_s
+                nxt_dur = b[i + 2] - b[i + 1]
+                headroom_r = max(0.0, nxt_cap - nxt_dur)
+                give_r = min(excess, headroom_r)
+                if give_r > 1e-6:
+                    b[i + 1] = round(b[i + 1] - give_r, 4)
+                    excess -= give_r
+                    changed = True
+            # Try spilling remaining excess to the previous scene (i - 1) by moving b[i] right
+            if i - 1 >= 0 and excess > 1e-6:
+                prev_cap = safe_max_s
+                prev_dur = b[i] - b[i - 1]
+                headroom_l = max(0.0, prev_cap - prev_dur)
+                give_l = min(excess, headroom_l)
+                if give_l > 1e-6:
+                    b[i] = round(b[i] + give_l, 4)
+                    excess -= give_l
+                    changed = True
+        if not changed:
+            break
+
+    return b
+
+
+def validate_stage1_scene_durations(
+    scenes: Sequence[dict[str, Any]],
+    max_duration_s: float = STAGE1_MAX_SCENE_DURATION_S,
+) -> None:
+    """Fail-fast Stage 1 guard: raise RuntimeError if any scene exceeds max_duration_s (7.50s)."""
+    offenders: list[str] = []
+    for idx, sc in enumerate(scenes):
+        dur = float(sc.get("duration_s", 0.0))
+        if dur > max_duration_s + 1e-6:
+            sid = str(sc.get("scene_id") or f"scene_{idx}")
+            offenders.append(f"{sid}={dur:.2f}s")
+    if offenders:
+        raise RuntimeError(
+            f"ERR_SCENE_DURATION_EXCEEDED: Stage 1 scene duration(s) exceed {max_duration_s:.2f}s ceiling: "
+            + ", ".join(offenders)
+        )
+
+
 def _align_gemini_charon_wav_to_scenes(
     wav_path: Path,
     scenes: list[dict[str, Any]],
@@ -221,33 +339,7 @@ def _align_gemini_charon_wav_to_scenes(
         word_cursor = next_cursor
     boundaries.append(round(total_wav_dur, 4))
 
-    # Enforce tight 1.8-2.2 s duration on editorial chapter cards, shifting excess to next scene
-    for idx, sc in enumerate(scenes[:-1]):
-        if sc.get("layout_archetype") == "chapter_card_editorial":
-            cur_d = boundaries[idx + 1] - boundaries[idx]
-            target_d = max(1.8, min(2.15, cur_d))
-            max_next = boundaries[idx + 2] - 0.8
-            boundaries[idx + 1] = round(min(max_next, boundaries[idx] + target_d), 4)
-
-    # Target trailing editorial end-card (scenes[-1]) at 1.8-2.4s while keeping preceding scenes in [1.2s, 7.45s]
-    if len(scenes) >= 2 and scenes[-1].get("layout_archetype") == "chapter_card_editorial":
-        end_idx = len(scenes) - 1
-        target_end_d = min(2.4, max(1.8, float(scenes[-1].get("duration_s", 2.4))))
-        desired_b = boundaries[end_idx + 1] - target_end_d
-        prev_dur = desired_b - boundaries[end_idx - 1]
-        if 1.2 <= prev_dur <= 7.45:
-            boundaries[end_idx] = round(desired_b, 4)
-        elif prev_dur > 7.45 and len(scenes) >= 3:
-            overflow = prev_dur - 7.35
-            prev2_dur = boundaries[end_idx - 1] - boundaries[end_idx - 2]
-            headroom = max(0.0, 7.35 - prev2_dur)
-            shift_prev2 = min(overflow, headroom)
-            boundaries[end_idx - 1] = round(boundaries[end_idx - 1] + shift_prev2, 4)
-            boundaries[end_idx] = round(min(desired_b, boundaries[end_idx - 1] + 7.40), 4)
-        elif prev_dur > 7.45:
-            boundaries[end_idx] = round(min(desired_b, boundaries[end_idx - 1] + 7.40), 4)
-        elif prev_dur < 1.2:
-            boundaries[end_idx] = round(max(boundaries[end_idx - 1] + 1.2, desired_b), 4)
+    boundaries = rebalance_scene_boundaries(boundaries, scenes)
 
     for idx, sc in enumerate(scenes):
         s0, s1 = boundaries[idx], boundaries[idx + 1]
@@ -474,6 +566,9 @@ def run_plan_and_audio(
         new_last_dur = round(old_last_dur + FINAL_SCENE_TRAILING_HOLD_S, 4)
         last_sc["duration_s"] = new_last_dur
         _stretch_scene_effects(last_sc, old_last_dur, new_last_dur)
+
+    if not allow_synthetic_test_audio:
+        validate_stage1_scene_durations(all_scenes)
 
     # Govern effects & apply 4-tier CPU degradation per scene
     max_tier_used = 0

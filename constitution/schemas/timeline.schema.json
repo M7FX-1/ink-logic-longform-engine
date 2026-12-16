@@ -265,6 +265,8 @@
                     "float_air",
                     "bank_tilt",
                     "altitude_arc",
+                    "jet_cruise",
+                    "aircraft_glide",
                     "pendulum_sway",
                     "spin_dial"
                   ]

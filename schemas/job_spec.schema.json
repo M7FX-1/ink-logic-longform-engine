@@ -102,6 +102,15 @@
             "type": "string",
             "minLength": 1
           }
+        },
+        "chapter_card_theme": {
+          "type": "string",
+          "enum": [
+            "historical_parchment",
+            "engineering_blueprint",
+            "aerospace_classified",
+            "scientific_editorial"
+          ]
         }
       }
     },
@@ -474,7 +483,9 @@
                   "bank_tilt",
                   "altitude_arc",
                   "wave_scroll",
-                  "wave_drift"
+                  "wave_drift",
+                  "jet_cruise",
+                  "aircraft_glide"
                 ]
               },
               "plane": {
@@ -718,6 +729,36 @@
             "single_plate",
             "dynamic_single_editorial"
           ]
+        },
+        "chapter_card_theme": {
+          "type": "string",
+          "enum": [
+            "historical_parchment",
+            "engineering_blueprint",
+            "aerospace_classified",
+            "scientific_editorial"
+          ]
+        },
+        "chapter_art_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "camera_focus": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": 0.0,
+            "maximum": 1.0
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "zoom_max": {
+          "type": "number",
+          "minimum": 1.0,
+          "maximum": 1.16
         }
       }
     },

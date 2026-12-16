@@ -20,16 +20,16 @@ from engine.policy.r12_physics import R12_PHYSICS_ALLOWLIST
 @pytest.mark.parametrize(
     ("preset", "min_zoom_span", "expect_increasing"),
     [
-        ("slow_zoom_in", 0.08, True),
-        ("slow_zoom_out", 0.08, False),
-        ("emphasis_punch_in", 0.11, True),
+        ("slow_zoom_in", 0.05, True),
+        ("slow_zoom_out", 0.05, False),
+        ("emphasis_punch_in", 0.05, True),
     ],
 )
 def test_bg_camera_zoom_is_not_clamped_flat(
     preset: str, min_zoom_span: float, expect_increasing: bool
 ) -> None:
-    """bg and ground_locked layers must visibly zoom instead of clamping flat at 1.16x."""
-    sc = {"camera_preset": preset, "layout_archetype": "full_bleed_diagram"}
+    """bg and ground_locked layers must visibly zoom within v5.3.5 documentary caps (<=1.07x standard)."""
+    sc = {"camera_preset": preset, "layout_archetype": "host_3a_editorial"}
     dt = 5.0
     z0, px0, py0 = _eval_cinematic_camera(0.0, dt, sc, 1, 1920.0, 1080.0)
     z1, px1, py1 = _eval_cinematic_camera(1.0, dt, sc, 1, 1920.0, 1080.0)
@@ -59,8 +59,8 @@ def test_bg_camera_zoom_is_not_clamped_flat(
 
 
 def test_bg_gentle_pan_moves_visibly_and_preserves_parallax_order() -> None:
-    """gentle_pan_left/right must glide >= 80px at 1080p while keeping |dx_bg| < |dx_mid| < |dx_fg|."""
-    sc = {"camera_preset": "gentle_pan_left", "layout_archetype": "full_bleed_diagram"}
+    """gentle_pan_left/right must glide visibly at 1080p while keeping |dx_bg| < |dx_mid| < |dx_fg|."""
+    sc = {"camera_preset": "gentle_pan_left", "layout_archetype": "host_3a_editorial"}
     dt = 5.0
     z0, px0, py0 = _eval_cinematic_camera(0.0, dt, sc, 1, 1920.0, 1080.0)
     z1, px1, py1 = _eval_cinematic_camera(1.0, dt, sc, 1, 1920.0, 1080.0)
@@ -72,7 +72,7 @@ def test_bg_gentle_pan_moves_visibly_and_preserves_parallax_order() -> None:
         CameraState(zoom=z1, pan_x_px=px1, pan_y_px=py1), 0.24, "none", dt, 1920.0, 1080.0, is_bg=True, u=1.0, dt=dt
     )
     assert abs(dx1_bg - dx0_bg) >= 80.0, f"Expected >= 80px pan span on bg, got {abs(dx1_bg - dx0_bg):.2f}px"
-    assert lz0_bg >= 1.179
+    assert lz0_bg >= 1.13
 
     cam = CameraState(zoom=z0, pan_x_px=px0, pan_y_px=py0)
     dx_bg, _, _, _ = compute_parallax_layer_transform(cam, 0.25, "none", 0.0, 1920.0, 1080.0, is_bg=True)
@@ -176,4 +176,4 @@ def test_constitution_fluid_buoyant_allowlist_matches_r12_physics() -> None:
 
 def test_engine_version_is_532() -> None:
     """ENGINE_VERSION must be bumped to 5.3.2 to invalidate stale render caches."""
-    assert ENGINE_VERSION == "5.3.4"
+    assert ENGINE_VERSION == "5.3.5"

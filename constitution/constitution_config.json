@@ -263,7 +263,7 @@
       "GROUNDED_STATIC": ["none", "impact_micro_shake", "draw_on", "cel_overlay"],
       "GROUNDED_LOCOMOTIVE": ["none", "ground_translate", "stride_sync", "suspension_jitter"],
       "FLUID_BUOYANT": ["none", "bob_sea", "sail_forward", "wave_scroll", "wave_drift"],
-      "AERIAL_FREE": ["none", "fly_across", "float_air", "bank_tilt", "altitude_arc"],
+      "AERIAL_FREE": ["none", "fly_across", "float_air", "bank_tilt", "altitude_arc", "jet_cruise", "aircraft_glide"],
       "PENDULUM_HUNG": ["none", "pendulum_sway"],
       "ROTARY_MECHANICAL": ["none", "spin_dial"]
     },

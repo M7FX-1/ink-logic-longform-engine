@@ -39,6 +39,7 @@ from engine.scene.primitives import (
     eval_spline_path,
     eval_spring_pop,
     render_chapter_card,
+    resolve_chapter_card_theme,
     render_editorial_counter,
     render_map_route_trace,
     render_scrolling_timeline,
@@ -197,6 +198,49 @@ def compute_callout_layout(
     return rx, ry, rw, rh
 
 
+DEFAULT_DOC_ZOOM_CAP: float = 1.07
+RESTRICTED_LAYOUT_ZOOM_CAP: float = 1.03
+RESTRICTED_ZOOM_LAYOUT_TOKENS: tuple[str, ...] = (
+    "split_screen",
+    "diagram",
+    "blueprint",
+    "comparison",
+    "callout",
+)
+
+
+def resolve_camera_zoom_cap(scene: dict[str, Any]) -> float:
+    """Resolve safe documentary zoom cap: <=1.03x for diagrams/blueprints/split-screens/callouts, <=1.07x standard, or verified zoom_max."""
+    raw_override = scene.get("zoom_max")
+    if raw_override is not None:
+        try:
+            return max(1.0, min(1.16, float(raw_override)))
+        except (TypeError, ValueError):
+            pass
+
+    layout = str(scene.get("layout_archetype") or "").strip().lower()
+    callout = scene.get("burn_in_callout") or {}
+    callout_enabled = isinstance(callout, dict) and bool(callout.get("enabled", False))
+    if layout != "chapter_card_editorial" and (
+        callout_enabled or any(tok in layout for tok in RESTRICTED_ZOOM_LAYOUT_TOKENS)
+    ):
+        return RESTRICTED_LAYOUT_ZOOM_CAP
+    return DEFAULT_DOC_ZOOM_CAP
+
+
+def resolve_camera_focus(scene: dict[str, Any]) -> tuple[float, float]:
+    """Resolve optional normalized camera_focus [fx, fy] in [0.0, 1.0] (default [0.5, 0.5])."""
+    raw = scene.get("camera_focus")
+    if isinstance(raw, (list, tuple)) and len(raw) == 2:
+        try:
+            fx = max(0.0, min(1.0, float(raw[0])))
+            fy = max(0.0, min(1.0, float(raw[1])))
+            return fx, fy
+        except (TypeError, ValueError):
+            pass
+    return 0.5, 0.5
+
+
 def _eval_cinematic_camera(
     u: float,
     dt: float,
@@ -205,10 +249,12 @@ def _eval_cinematic_camera(
     width: float,
     height: float,
 ) -> tuple[float, float, float]:
-    """Evaluate smooth documentary camera choreography (stationary during ink_draw_reveal to prevent ghosting)."""
+    """Evaluate smooth documentary camera choreography with conservative v5.3.5 zoom caps."""
     layout = str(scene.get("layout_archetype", ""))
     u_eff = max(0.0, min(1.0, float(u)))
     dt_f = max(0.01, float(dt))
+    zoom_cap = resolve_camera_zoom_cap(scene)
+    zoom_span = max(0.0, zoom_cap - 1.0)
 
     # Hold camera stationary during ink_draw_reveal (0.0s .. reveal_dur_s) so sketched ink lines align 1:1 with bloom
     if str(scene.get("entry_reveal", "none")) == "ink_draw_reveal":
@@ -222,7 +268,7 @@ def _eval_cinematic_camera(
 
     e = ease_in_out_cubic(u_eff)
     if layout == "chapter_card_editorial":
-        return 1.00 + 0.06 * e, 0.0, -6.0 * (e - 0.5)
+        return 1.00 + min(0.04, zoom_span) * e, 0.0, -5.0 * (e - 0.5)
 
     preset = str(scene.get("camera_preset") or "").strip()
     if preset not in CAMERA_PRESETS:
@@ -232,32 +278,38 @@ def _eval_cinematic_camera(
     if str(scene.get("entry_reveal", "none")) == "ink_draw_reveal":
         reveal_dur_s = max(0.0, float(scene.get("entry_reveal_duration_s", 0.85)))
         if max(0.0, min(1.0, float(u))) * dt_f > reveal_dur_s + 1e-6:
-            post_reveal_mult = 1.0 + 0.018 * (1.0 - e)
+            post_reveal_mult = 1.0 + 0.012 * (1.0 - e)
 
     if preset == "slow_zoom_in":
-        return (1.00 + 0.12 * e) * post_reveal_mult, 0.0, -10.0 * (e - 0.5)
+        z = min(zoom_cap, (1.00 + zoom_span * e) * post_reveal_mult)
+        return z, 0.0, -6.0 * (e - 0.5)
     if preset == "slow_zoom_out":
-        return (1.12 - 0.12 * e) * post_reveal_mult, 0.0, 10.0 * (e - 0.5)
+        z = min(zoom_cap, (1.00 + zoom_span * (1.0 - e)) * post_reveal_mult)
+        return z, 0.0, 6.0 * (e - 0.5)
     if preset == "gentle_pan_left":
-        return 1.12 * post_reveal_mult, (0.045 - 0.090 * e) * width, (-0.012 + 0.024 * e) * height
+        z = min(zoom_cap, (1.00 + zoom_span * 0.90) * post_reveal_mult)
+        pan_amp = min(0.045, 0.025 + 0.28 * zoom_span)
+        return z, (pan_amp - 2.0 * pan_amp * e) * width, (-0.008 + 0.016 * e) * height
     if preset == "gentle_pan_right":
-        return 1.12 * post_reveal_mult, (-0.045 + 0.090 * e) * width, (0.012 - 0.024 * e) * height
+        z = min(zoom_cap, (1.00 + zoom_span * 0.90) * post_reveal_mult)
+        pan_amp = min(0.045, 0.025 + 0.28 * zoom_span)
+        return z, (-pan_amp + 2.0 * pan_amp * e) * width, (0.008 - 0.016 * e) * height
 
-    # emphasis_punch_in: smooth 0.45 s eased punch at punch_at_s, then gentle drift
+    # emphasis_punch_in: smooth 0.45 s eased punch at punch_at_s, capped cleanly to zoom_cap
     t_cur = max(0.0, min(dt_f, u_eff * dt_f))
     punch_at = float(scene.get("punch_at_s", dt_f * 0.42))
     punch_dur = 0.45
     if t_cur < punch_at:
         p = ease_in_out_cubic(t_cur / max(0.1, punch_at))
-        zoom = 1.00 + 0.03 * p
+        zoom = 1.00 + (0.20 * zoom_span) * p
     elif t_cur < punch_at + punch_dur:
         p = ease_in_out_cubic((t_cur - punch_at) / punch_dur)
-        zoom = 1.03 + 0.11 * p
+        zoom = 1.00 + (0.20 * zoom_span) + (0.68 * zoom_span) * p
     else:
         rem = max(0.1, dt_f - (punch_at + punch_dur))
         p = ease_in_out_cubic((t_cur - (punch_at + punch_dur)) / rem)
-        zoom = 1.14 + 0.02 * p
-    return zoom * post_reveal_mult, 0.0, -8.0 * (e - 0.5)
+        zoom = 1.00 + (0.88 * zoom_span) + (0.12 * zoom_span) * p
+    return min(zoom_cap, zoom * post_reveal_mult), 0.0, -6.0 * (e - 0.5)
 
 
 CEL_CADENCE_HOLDS: dict[str, int] = {
@@ -428,9 +480,9 @@ def resolve_layer_facing_motion(
     flippable: bool = True,
     reverse_motion: bool = False,
 ) -> tuple[float, bool]:
-    """Resolve (dir_sign, mirror_sprite_x) for directional motion presets (sail_forward, fly_across)."""
+    """Resolve (dir_sign, mirror_sprite_x) for directional motion presets (sail_forward, fly_across, jet_cruise, aircraft_glide)."""
     preset = str(motion_preset or "none").strip().lower()
-    if preset not in ("sail_forward", "fly_across"):
+    if preset not in ("sail_forward", "fly_across", "jet_cruise", "aircraft_glide"):
         return 1.0, False
 
     fdir = str(facing_dir or "none").strip().lower()
@@ -525,10 +577,16 @@ def compute_parallax_layer_transform(
     dy = (cam.pan_y_px + cam.rumble_dy) * pan_z
 
     if is_bg or ground_locked:
-        max_px = max(0.0, (layer_zoom - 1.0) * canvas_w * 0.48)
-        max_py = max(0.0, (layer_zoom - 1.0) * canvas_h * 0.48)
-        dx = max(-max_px, min(max_px, dx))
-        dy = max(-max_py, min(max_py, dy))
+        fx = max(0.0, min(1.0, float(getattr(cam, "focus_x", 0.5))))
+        fy = max(0.0, min(1.0, float(getattr(cam, "focus_y", 0.5))))
+        piv_x = canvas_w * fx
+        piv_y = canvas_h * fy
+        min_px = -max(0.0, (layer_zoom - 1.0) * (canvas_w - piv_x) * 0.96)
+        max_px = max(0.0, (layer_zoom - 1.0) * piv_x * 0.96)
+        min_py = -max(0.0, (layer_zoom - 1.0) * (canvas_h - piv_y) * 0.96)
+        max_py = max(0.0, (layer_zoom - 1.0) * piv_y * 0.96)
+        dx = max(min_px, min(max_px, dx))
+        dy = max(min_py, min(max_py, dy))
 
     angle_deg = 0.0
     preset = str(motion_preset or "none").strip().lower()
@@ -606,11 +664,43 @@ def compute_parallax_layer_transform(
         dy += 9.0 * math.sin(bob_phase)
         angle_deg += 1.5 * math.sin(bob_phase + math.pi * 0.5)
         dx += 4.5 * math.sin(bob_phase + math.pi * 0.5) * scale_x
+    elif preset == "jet_cruise":
+        # v5.3.5 dedicated supersonic/jet aerodynamic cruise (on_1s 30fps):
+        # smooth linear forward travel aligned with facing_dir/travel_dir, ultra-subtle atmospheric
+        # micro-trim (<= 1.2 px vertical max, strictly 0.0 deg roll — ZERO nautical heave/pitch).
+        cruise_prog = 0.88 * u_prog + 0.12 * smoothstep_u
+        dy += 1.2 * math.sin(2.0 * math.pi * 0.35 * t_motion + phase)
+        if dir_sign != 0.0:
+            travel_span = max(180.0, min(380.0, 62.0 * dt_eff)) * scale_x
+            dx = cam.rumble_dx * pan_z + dir_sign * ((-0.45 + cruise_prog) * travel_span)
+        else:
+            f_eff = str(travel_dir or "none").strip().lower()
+            if f_eff not in ("toward", "away"):
+                f_eff = str(facing_dir or "none").strip().lower()
+            approaching = (f_eff == "toward") != bool(reverse_motion)
+            layer_zoom *= (1.00 + 0.06 * cruise_prog) if approaching else (1.04 - 0.06 * cruise_prog)
+    elif preset == "aircraft_glide":
+        # v5.3.5 dedicated steady aircraft glide (on_1s 30fps):
+        # smooth linear forward travel aligned with facing_dir/travel_dir, gentle altitude trim
+        # (<= 1.4 px vertical max) and ultra-subtle aerodynamic wing-trim (<= 0.18 deg max roll).
+        glide_prog = 0.80 * u_prog + 0.20 * smoothstep_u
+        dy += 1.4 * math.sin(2.0 * math.pi * 0.22 * t_motion + phase)
+        roll_sign = dir_sign if dir_sign != 0.0 else 1.0
+        angle_deg += roll_sign * (0.18 * math.sin(2.0 * math.pi * 0.16 * t_motion + phase))
+        if dir_sign != 0.0:
+            travel_span = max(130.0, min(280.0, 42.0 * dt_eff)) * scale_x
+            dx = cam.rumble_dx * pan_z + dir_sign * ((-0.45 + glide_prog) * travel_span)
+        else:
+            f_eff = str(travel_dir or "none").strip().lower()
+            if f_eff not in ("toward", "away"):
+                f_eff = str(facing_dir or "none").strip().lower()
+            approaching = (f_eff == "toward") != bool(reverse_motion)
+            layer_zoom *= (1.00 + 0.05 * glide_prog) if approaching else (1.03 - 0.05 * glide_prog)
     elif preset == "float_air":
-        # Smooth 30fps (on_1s) aerial float
-        dy += 24.0 * math.sin(2.0 * math.pi * 0.28 * t_motion + phase)
-        dx += 32.0 * math.cos(2.0 * math.pi * 0.19 * t_motion + phase)
-        angle_deg += 2.2 * math.sin(2.0 * math.pi * 0.24 * t_motion + phase + 0.2)
+        # v5.3.5 refined gentle aerodynamic float (on_1s 30fps): subtle atmospheric drift, zero ship-like rocking
+        dy += 4.5 * math.sin(2.0 * math.pi * 0.24 * t_motion + phase)
+        dx += 10.0 * math.cos(2.0 * math.pi * 0.16 * t_motion + phase) * scale_x
+        angle_deg += 0.35 * math.sin(2.0 * math.pi * 0.18 * t_motion + phase + 0.2)
     elif preset == "pendulum_sway":
         # Smooth 30fps (on_1s) pendulum swing
         angle_deg += 5.5 * math.sin(2.0 * math.pi * 0.35 * t_motion + phase)
@@ -684,12 +774,12 @@ def _single_layer_entry_spring_and_tilt(
     e = ease_in_out_cubic(max(0.0, min(1.0, float(u))))
     if t_cur < settle_dur:
         s = t_cur / settle_dur
-        extra_zoom = 1.0 + 0.06 * ((1.0 - s) ** 3)
+        extra_zoom = 1.0 + 0.022 * ((1.0 - s) ** 3)
     else:
-        extra_zoom = 1.0 + 0.027 * e
-    # Crisp 1.2 deg eased perspective tilt across shot
+        extra_zoom = 1.0 + 0.010 * e
+    # Subtle 0.6 deg eased perspective tilt across shot
     sign = 1.0 if (abs(int(seed)) % 2 == 0) else -1.0
-    tilt_deg = 1.2 * math.sin(math.pi * e) * sign
+    tilt_deg = 0.6 * math.sin(math.pi * e) * sign
     return extra_zoom, tilt_deg
 
 
@@ -834,6 +924,11 @@ def _hydrate_chunk_assets(
     for sc in scenes:
         if sc.get("bg_image_ref"):
             ref_s = str(sc["bg_image_ref"])
+            refs_to_load.add(ref_s)
+            bg_refs.add(ref_s)
+        ch_art_ref = sc.get("chapter_art_ref") or (sc.get("visual_data") or {}).get("chapter_art_ref")
+        if ch_art_ref:
+            ref_s = str(ch_art_ref)
             refs_to_load.add(ref_s)
             bg_refs.add(ref_s)
         for prop in sc.get("props", []):
@@ -1054,12 +1149,14 @@ def _render_scene_frame(
     host_3a_rig: LayeredAnchor3ARig | None,
     host_3a_sprites: dict[str, np.ndarray] | None = None,
     host_3a_shadows: dict[str, np.ndarray] | None = None,
+    episode_meta: dict[str, Any] | None = None,
 ) -> None:
     canvas.clear(PAPER_BASE)
     cam = CameraState()
     cam.zoom, cam.pan_x_px, cam.pan_y_px = _eval_cinematic_camera(
         u, dt, scene, seed, float(canvas.width), float(canvas.height)
     )
+    cam.focus_x, cam.focus_y = resolve_camera_focus(scene)
 
     layout = str(scene.get("layout_archetype", "full_bleed_diagram"))
     scene_id = str(scene.get("scene_id", "scene"))
@@ -1198,11 +1295,13 @@ def _render_scene_frame(
 
         c.save()
         if is_bg_layer or ground_locked:
-            c.translate(c.width * 0.5 + dx, c.height * 0.5 + dy)
+            piv_x = c.width * cam.focus_x
+            piv_y = c.height * cam.focus_y
+            c.translate(piv_x + dx, piv_y + dy)
             c.scale(lz * user_scale, lz * user_scale)
             if abs(ang) > 1e-3:
                 c.rotate(ang)
-            c.translate(-c.width * 0.5, -c.height * 0.5)
+            c.translate(-piv_x, -piv_y)
             c.draw_image_rgba(rgba, 0.0, 0.0, float(c.width), float(c.height), alpha=alpha_val)
         elif motion_preset in ("wave_scroll", "wave_drift"):
             # Seamless horizontal wrap tiling for both full 1920x1080 overlays and narrow wave strips
@@ -1255,7 +1354,7 @@ def _render_scene_frame(
                 c.translate(c.width * 0.5, c.height * 0.5)
                 if abs(tilt_deg) > 1e-3:
                     c.rotate(tilt_deg)
-                c.scale(extra_z * 1.02, extra_z * 1.02)
+                c.scale(extra_z, extra_z)
                 c.translate(-c.width * 0.5, -c.height * 0.5)
                 c.draw_image_rgba(rgba_cache[str(bg_ref)], 0.0, 0.0, float(c.width), float(c.height), alpha=1.0)
                 c.restore()
@@ -1314,7 +1413,20 @@ def _render_scene_frame(
                 ).strip()
                 or "Chapter"
             )
-            render_chapter_card(c, t_u, ch_num, ch_title[:40])
+            cc_theme = resolve_chapter_card_theme(scene, episode_meta)
+            ch_art_ref = scene.get("chapter_art_ref") or vdata.get("chapter_art_ref")
+            ch_art_rgba = rgba_cache.get(str(ch_art_ref)) if ch_art_ref else None
+            if ch_art_rgba is None and not has_v5_parallax and has_bg_image:
+                ch_art_rgba = rgba_cache.get(str(bg_ref))
+            render_chapter_card(
+                c,
+                t_u,
+                ch_num,
+                ch_title[:40],
+                theme=cc_theme,
+                chapter_art_rgba=ch_art_rgba,
+                has_custom_bg=bool(has_v5_parallax or has_bg_image or ch_art_rgba is not None),
+            )
         # Procedural counters, timelines, and map traces ONLY render on clean parchment
         # (when has_bg_image is False), never clobbering full-bleed Nano Banana illustrations.
         elif not has_bg_image:
@@ -1735,6 +1847,7 @@ def render_chunk_from_manifest(
             host_3a_rig=host_3a_rig,
             host_3a_sprites=host_3a_sprites,
             host_3a_shadows=host_3a_shadows,
+            episode_meta=meta,
         )
         t_skia_draw_s += time.perf_counter() - _ts
         _tc = time.perf_counter()
@@ -1864,6 +1977,7 @@ def render_chunk_from_manifest(
                         host_3a_rig=host_3a_rig,
                         host_3a_sprites=host_3a_sprites,
                         host_3a_shadows=host_3a_shadows,
+                        episode_meta=meta,
                     )
                     t_skia_draw_s += time.perf_counter() - _ts
                     _tc = time.perf_counter()
