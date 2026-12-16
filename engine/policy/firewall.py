@@ -83,6 +83,15 @@ def _estimate_scene_max_static_hold_s(scene: dict[str, Any]) -> float:
         if prop.get("motion"):
             intervals.append((0.0, dur))
 
+    # Animated GIF scenes or layers provide continuous frame animation across the scene
+    has_scene_gif = isinstance(scene.get("animated_gif"), dict) and bool(scene["animated_gif"].get("gif_ref"))
+    has_layer_gif = any(
+        isinstance(ly, dict) and isinstance(ly.get("animated_gif"), dict) and bool(ly["animated_gif"].get("gif_ref"))
+        for ly in (scene.get("parallax_layers") or [])
+    )
+    if has_scene_gif or has_layer_gif or str(scene.get("asset_tier") or "").strip().lower() == "hero_animated_gif":
+        intervals.append((0.0, dur))
+
     if not intervals:
         return dur
 

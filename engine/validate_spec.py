@@ -52,6 +52,69 @@ def _find_forbidden_uri_schemes(obj: Any, path: str = "") -> list[dict[str, str]
     return found
 
 
+
+def _validate_animated_gif_rules(spec_data: dict[str, Any]) -> list[dict[str, str]]:
+    """Validate hero_animated_gif tier requirements and Gate-4 once_hold freeze safety."""
+    errors: list[dict[str, str]] = []
+    chapters = spec_data.get("chapters")
+    if not isinstance(chapters, list):
+        return errors
+
+    for ch_idx, ch in enumerate(chapters):
+        if not isinstance(ch, dict):
+            continue
+        scenes = ch.get("scenes")
+        if not isinstance(scenes, list):
+            continue
+        for sc_idx, sc in enumerate(scenes):
+            if not isinstance(sc, dict):
+                continue
+            sid = str(sc.get("scene_id") or f"scene_{sc_idx}")
+            base_path = f"chapters[{ch_idx}].scenes[{sc_idx}]"
+            asset_tier = str(sc.get("asset_tier") or "").strip().lower()
+            sc_gif = sc.get("animated_gif") if isinstance(sc.get("animated_gif"), dict) else None
+            pl_layers = sc.get("parallax_layers") if isinstance(sc.get("parallax_layers"), list) else []
+            layer_gifs = [
+                (i, ly["animated_gif"])
+                for i, ly in enumerate(pl_layers)
+                if isinstance(ly, dict) and isinstance(ly.get("animated_gif"), dict)
+            ]
+
+            if asset_tier == "hero_animated_gif" and sc_gif is None and not layer_gifs:
+                errors.append(
+                    {
+                        "path": f"{base_path}.animated_gif",
+                        "message": (
+                            f"Scene '{sid}' has asset_tier='hero_animated_gif' but declares no "
+                            "scene-level or parallax_layers[].animated_gif configuration"
+                        ),
+                    }
+                )
+
+            camera_only = bool(sc.get("camera_only", False))
+            dur_s = float(sc.get("duration_s") or 0.0)
+            all_gifs: list[tuple[str, dict[str, Any]]] = []
+            if sc_gif is not None:
+                all_gifs.append((f"{base_path}.animated_gif", sc_gif))
+            for i, gcfg in layer_gifs:
+                all_gifs.append((f"{base_path}.parallax_layers[{i}].animated_gif", gcfg))
+
+            for gpath, gcfg in all_gifs:
+                lmode = str(gcfg.get("loop_mode") or "ping_pong").strip().lower()
+                if lmode == "once_hold" and camera_only and dur_s > 4.5:
+                    errors.append(
+                        {
+                            "path": f"{gpath}.loop_mode",
+                            "message": (
+                                f"Scene '{sid}' combines loop_mode='once_hold' with camera_only=true "
+                                f"and duration_s={dur_s:.2f}s (> 4.5s), risking Gate-4 freezedetect failure; "
+                                "use 'ping_pong'/'loop', shorten duration_s <= 4.5s, or disable camera_only"
+                            ),
+                        }
+                    )
+    return errors
+
+
 def validate_job_spec(
     spec_data: dict[str, Any],
     schema_path: Path = DEFAULT_SCHEMA_PATH,
@@ -69,6 +132,7 @@ def validate_job_spec(
         path = ".".join(str(part) for part in err.absolute_path) or "<root>"
         formatted.append({"path": path, "message": err.message})
     formatted.extend(_find_forbidden_uri_schemes(spec_data))
+    formatted.extend(_validate_animated_gif_rules(spec_data))
 
     r12_report = validate_r12_and_limited_animation(spec_data)
     if not r12_report.passed:
