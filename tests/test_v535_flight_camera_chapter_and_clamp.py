@@ -49,7 +49,7 @@ from engine.validate_spec import validate_job_spec
 
 def test_v535_engine_version_and_constitution_sync() -> None:
     """ENGINE_VERSION must be 5.3.5 and constitution files must stay in sync and <= 3000 words."""
-    assert ENGINE_VERSION == "5.3.5"
+    assert ENGINE_VERSION == "5.4.0"
     root = Path(__file__).resolve().parents[1]
 
     cfg = json.loads((root / "constitution" / "constitution_config.json").read_text(encoding="utf-8"))
