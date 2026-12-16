@@ -152,22 +152,22 @@ def test_facing_dir_toward_and_away_do_not_slide_right() -> None:
 
 
 def test_bob_sea_upgraded_amplitudes_and_on2s_cadence() -> None:
-    """bob_sea must reach +-12px heave, +-2.4 deg pitch (+pi/2 phase), +-8px surge on on_2s cadence."""
+    """bob_sea must reach +-9px heave, +-1.5 deg pitch (+pi/2 phase), +-4.5px surge on smooth on_1s 30fps cadence (v5.3.4)."""
     cam = CameraState(zoom=1.0, pan_x_px=0.0, pan_y_px=0.0)
     dt = 5.5
     frames = [
         compute_parallax_layer_transform(cam, 0.95, "bob_sea", f / 30.0, 1920.0, 1080.0, seed=0, u=(f / 30.0) / dt, dt=dt)
-        for f in range(150)
+        for f in range(165)
     ]
-    assert frames[0] == frames[1]
-    assert frames[2] != frames[1]
-    assert 11.7 <= max(abs(x[1]) for x in frames) <= 12.01
-    assert 2.35 <= max(abs(x[3]) for x in frames) <= 2.41
-    assert 7.8 <= max(abs(x[0]) for x in frames) <= 8.01
-    # At t=0, seed=0: heave=0, pitch=+2.4 deg, surge=+8.0 px (+pi/2 out of phase with heave)
+    assert frames[0] != frames[1], "v5.3.4 bob_sea must interpolate smoothly every frame (on_1s)"
+    assert frames[2] != frames[1], "v5.3.4 bob_sea must interpolate smoothly every frame (on_1s)"
+    assert 8.8 <= max(abs(x[1]) for x in frames) <= 9.01
+    assert 1.45 <= max(abs(x[3]) for x in frames) <= 1.51
+    assert 4.4 <= max(abs(x[0]) for x in frames) <= 4.51
+    # At t=0, seed=0: heave=0, pitch=+1.5 deg, surge=+4.5 px (+pi/2 out of phase with heave)
     assert abs(frames[0][1]) < 1e-6
-    assert abs(frames[0][3] - 2.4) < 1e-6
-    assert abs(frames[0][0] - 8.0) < 1e-6
+    assert abs(frames[0][3] - 1.5) < 1e-6
+    assert abs(frames[0][0] - 4.5) < 1e-6
 
 
 @pytest.mark.parametrize("camera_preset", ["gentle_pan_left", "gentle_pan_right"])
@@ -421,7 +421,7 @@ def test_qa08_fails_on_no_maritime_motion_and_incomplete_sandwich() -> None:
 
 def test_v532_constitution_schema_and_version_sync() -> None:
     """ENGINE_VERSION, timeline.schema.json, constitution_config.json, and constitution doc must stay in sync."""
-    assert ENGINE_VERSION == "5.3.3"
+    assert ENGINE_VERSION == "5.3.4"
     root = Path(__file__).resolve().parents[1]
 
     cfg = json.loads((root / "constitution" / "constitution_config.json").read_text(encoding="utf-8"))

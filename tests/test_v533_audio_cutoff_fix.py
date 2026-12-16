@@ -72,7 +72,7 @@ def _make_aac_audio(path: Path, duration_s: float, sample_rate: int = 48000) -> 
 
 
 def test_engine_version_is_533() -> None:
-    assert ENGINE_VERSION == "5.3.3"
+    assert ENGINE_VERSION == "5.3.4"
 
 
 @pytest.mark.parametrize(

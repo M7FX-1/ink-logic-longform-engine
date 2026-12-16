@@ -176,4 +176,4 @@ def test_constitution_fluid_buoyant_allowlist_matches_r12_physics() -> None:
 
 def test_engine_version_is_532() -> None:
     """ENGINE_VERSION must be bumped to 5.3.2 to invalidate stale render caches."""
-    assert ENGINE_VERSION == "5.3.3"
+    assert ENGINE_VERSION == "5.3.4"
