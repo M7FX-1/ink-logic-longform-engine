@@ -44,7 +44,13 @@ from engine.scene.primitives import (
     render_map_route_trace,
     render_scrolling_timeline,
 )
-from engine.storage import StorageBackend, build_storage_backend
+from engine.scene.gif_loader import (
+    BoundedGifDecoder,
+    compute_fitted_rect,
+    is_gif_file,
+    validate_media_payload_not_html,
+)
+from engine.storage import AssetFetchError, StorageBackend, build_storage_backend
 from engine.transitions.effects import (
     InkDrawRevealState,
     build_parchment_grain_bgr,
@@ -457,6 +463,15 @@ def layer_in_scene_movers(scene: dict[str, Any], layer: dict[str, Any]) -> bool:
                 candidates.add(base)
     if layer.get("cel_sequence"):
         candidates.add("cel_sequence")
+    agif = layer.get("animated_gif")
+    if isinstance(agif, dict) and agif.get("gif_ref"):
+        candidates.add("animated_gif")
+        gref = str(agif["gif_ref"]).strip()
+        if gref:
+            candidates.add(gref)
+            gbase = gref.rsplit("/", 1)[-1]
+            if gbase:
+                candidates.add(gbase)
     return bool(candidates & mover_set)
 
 
@@ -912,20 +927,33 @@ def _hydrate_chunk_assets(
     storage: StorageBackend,
     target_w: int = 1920,
     target_h: int = 1080,
-) -> tuple[dict[str, np.ndarray], LayeredAnchor3ARig | None, dict[str, np.ndarray], dict[str, np.ndarray]]:
-    """Download and decode all drive:// scene images, props, parallax layers, and Host 3A sprites."""
+) -> tuple[
+    dict[str, np.ndarray],
+    LayeredAnchor3ARig | None,
+    dict[str, np.ndarray],
+    dict[str, np.ndarray],
+    dict[str, Path],
+]:
+    """Download and decode static scene images/sprites, and stage animated GIFs as path-only refs."""
     cache_dir = work_dir / "assets_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     rgba_cache: dict[str, np.ndarray] = {}
+    gif_paths: dict[str, Path] = {}
 
     refs_to_load: set[str] = set()
     bg_refs: set[str] = set()
+    gif_refs: set[str] = set()
     needs_3a = False
     for sc in scenes:
         if sc.get("bg_image_ref"):
             ref_s = str(sc["bg_image_ref"])
             refs_to_load.add(ref_s)
             bg_refs.add(ref_s)
+        sc_gif = sc.get("animated_gif")
+        if isinstance(sc_gif, dict) and sc_gif.get("gif_ref"):
+            g_s = str(sc_gif["gif_ref"])
+            refs_to_load.add(g_s)
+            gif_refs.add(g_s)
         ch_art_ref = sc.get("chapter_art_ref") or (sc.get("visual_data") or {}).get("chapter_art_ref")
         if ch_art_ref:
             ref_s = str(ch_art_ref)
@@ -951,19 +979,32 @@ def _hydrate_chunk_assets(
                         refs_to_load.add(cf_s)
                         if is_bg_r:
                             bg_refs.add(cf_s)
+            ly_gif = layer.get("animated_gif")
+            if isinstance(ly_gif, dict) and ly_gif.get("gif_ref"):
+                g_s = str(ly_gif["gif_ref"])
+                refs_to_load.add(g_s)
+                gif_refs.add(g_s)
         for ch in sc.get("characters", []):
             if ch.get("rig_type") == "layered_anchor_3a" or ch.get("actor_id") == "host_3a":
                 needs_3a = True
 
     for ref in sorted(refs_to_load):
-        if ref.startswith("builtin://") or ref in rgba_cache:
+        if ref.startswith("builtin://") or ref in rgba_cache or ref in gif_paths:
             continue
         local_p = _download_drive_ref(ref, cache_dir, storage)
         if local_p is not None:
-            decoded = _decode_rgba_file(local_p)
-            if ref in bg_refs:
-                decoded = _prescale_bg_if_oversized(decoded, target_w, target_h)
-            rgba_cache[ref] = decoded
+            validate_media_payload_not_html(local_p, ref)
+            if is_gif_file(local_p):
+                gif_paths[ref] = local_p
+            elif ref in gif_refs:
+                raise AssetFetchError(
+                    f"ERR_ASSET_FETCH: Expected animated GIF for '{ref}' but file lacks GIF87a/GIF89a magic bytes"
+                )
+            else:
+                decoded = _decode_rgba_file(local_p)
+                if ref in bg_refs:
+                    decoded = _prescale_bg_if_oversized(decoded, target_w, target_h)
+                rgba_cache[ref] = decoded
 
     host_3a_sprites: dict[str, np.ndarray] = {}
     host_3a_shadows: dict[str, np.ndarray] = {}
@@ -1010,7 +1051,48 @@ def _hydrate_chunk_assets(
             if host_3a_rig is None:
                 host_3a_rig = generate_synthetic_3a_plates(work_dir / "synth_3a")
 
-    return rgba_cache, host_3a_rig, host_3a_sprites, host_3a_shadows
+    return rgba_cache, host_3a_rig, host_3a_sprites, host_3a_shadows, gif_paths
+
+
+def _open_scene_gif_decoders(
+    scene: dict[str, Any],
+    gif_paths: dict[str, Path],
+    target_w: int = 1920,
+) -> dict[str, BoundedGifDecoder]:
+    """Open BoundedGifDecoder instances for all animated GIFs referenced by a single scene."""
+    decoders: dict[str, BoundedGifDecoder] = {}
+    if not gif_paths:
+        return decoders
+
+    def _register(ref: str, cfg: dict[str, Any] | None) -> None:
+        if not ref or ref in decoders or ref not in gif_paths:
+            return
+        gcfg = cfg or {}
+        decoders[ref] = BoundedGifDecoder(
+            gif_paths[ref],
+            fallback_fps=float(gcfg.get("fallback_fps", 15.0)),
+            blend_mode=str(gcfg.get("blend_mode", "normal")),
+            denoise_dither=bool(gcfg.get("denoise_dither", True)),
+            target_w=target_w,
+        )
+
+    sc_gif = scene.get("animated_gif")
+    if isinstance(sc_gif, dict) and sc_gif.get("gif_ref"):
+        _register(str(sc_gif["gif_ref"]), sc_gif)
+    if scene.get("bg_image_ref") and str(scene["bg_image_ref"]) in gif_paths:
+        _register(str(scene["bg_image_ref"]), None)
+
+    for layer in [*scene.get("parallax_layers", []), *scene.get("layers", [])]:
+        if not isinstance(layer, dict):
+            continue
+        ly_gif = layer.get("animated_gif")
+        if isinstance(ly_gif, dict) and ly_gif.get("gif_ref"):
+            _register(str(ly_gif["gif_ref"]), ly_gif)
+        l_ref = layer.get("image_ref") or layer.get("asset_ref")
+        if l_ref and str(l_ref) in gif_paths:
+            _register(str(l_ref), None)
+
+    return decoders
 
 
 def _active_expression(char_spec: dict[str, Any], t_cur: float) -> tuple[str, float, str | None]:
@@ -1150,6 +1232,7 @@ def _render_scene_frame(
     host_3a_sprites: dict[str, np.ndarray] | None = None,
     host_3a_shadows: dict[str, np.ndarray] | None = None,
     episode_meta: dict[str, Any] | None = None,
+    gif_decoders: dict[str, BoundedGifDecoder] | None = None,
 ) -> None:
     canvas.clear(PAPER_BASE)
     cam = CameraState()
@@ -1165,14 +1248,25 @@ def _render_scene_frame(
     vdata = dict(scene.get("visual_data") or {})
     t_cur = u * dt
 
+    active_gifs = gif_decoders or {}
     bg_ref = scene.get("bg_image_ref")
     has_bg_image = bool(bg_ref and str(bg_ref) in rgba_cache)
+    sc_gif_cfg = scene.get("animated_gif") if isinstance(scene.get("animated_gif"), dict) else None
+    sc_gif_ref = str(sc_gif_cfg.get("gif_ref") or "") if sc_gif_cfg else ""
+    sc_gif_dec = active_gifs.get(sc_gif_ref) if sc_gif_ref else (active_gifs.get(str(bg_ref)) if bg_ref else None)
+    has_scene_gif = sc_gif_dec is not None
+    has_bg_visual = has_bg_image or has_scene_gif
+
     def _layer_has_loaded_asset(ly: dict[str, Any]) -> bool:
-        if str(ly.get("image_ref") or ly.get("asset_ref") or "") in rgba_cache:
+        l_ref = str(ly.get("image_ref") or ly.get("asset_ref") or "")
+        if l_ref in rgba_cache or l_ref in active_gifs:
             return True
         cseq = ly.get("cel_sequence")
         if isinstance(cseq, dict):
             return any(str(r) in rgba_cache for r in cseq.get("frames_refs", []))
+        agif = ly.get("animated_gif")
+        if isinstance(agif, dict) and str(agif.get("gif_ref") or "") in active_gifs:
+            return True
         return False
 
     raw_parallax_layers = [
@@ -1180,7 +1274,7 @@ def _render_scene_frame(
         if isinstance(ly, dict) and _layer_has_loaded_asset(ly)
     ]
     has_v5_parallax = any(
-        ("depth_z" in ly or "image_ref" in ly or "role" in ly or "cel_sequence" in ly)
+        ("depth_z" in ly or "image_ref" in ly or "role" in ly or "cel_sequence" in ly or "animated_gif" in ly)
         for ly in raw_parallax_layers
     )
 
@@ -1198,13 +1292,15 @@ def _render_scene_frame(
             dt_layer = max(0.05, float(dt) - reveal_dur_s)
             u_layer = max(0.0, min(1.0, t_layer / dt_layer))
 
-    # CPU Optimization: skip blitting paper_tex when an opaque full-bleed bg covers 100% of canvas
+    # CPU Optimization: skip blitting paper_tex when an opaque full-bleed bg covers 100% of canvas.
+    # Never skip paper_tex when an animated GIF uses multiply blend mode (paper_tex IS the multiply backdrop).
     bg_is_opaque = False
     if has_bg_image and layout != "chapter_card_editorial":
         bg_arr = rgba_cache[str(bg_ref)]
         if bg_arr.ndim == 3 and bg_arr.shape[2] == 4:
-            # Sample corners + center + stride for ultra-fast opacity check
             bg_is_opaque = int(bg_arr[::16, ::16, 3].min()) >= 255
+    if has_scene_gif and not has_bg_image:
+        bg_is_opaque = False
 
     callout_z_order = str(
         scene.get("callout_z_order")
@@ -1222,17 +1318,37 @@ def _render_scene_frame(
 
     def _draw_v5_parallax_layer(c, layer: dict[str, Any], l_idx: int) -> None:
         rgba = None
-        cel_seq = layer.get("cel_sequence")
-        if isinstance(cel_seq, dict) and cel_seq.get("frames_refs"):
-            f_refs = [str(r) for r in cel_seq["frames_refs"] if str(r) in rgba_cache]
-            if f_refs:
-                cel_frame_idx = int(round(t_layer * 30.0))
-                c_idx, nxt_idx, is_smear = resolve_cel_sequence_frame(
-                    {**cel_seq, "frames_refs": f_refs}, cel_frame_idx, fps=30, dt_s=dt_layer
-                )
-                rgba = rgba_cache[f_refs[c_idx]]
-                if is_smear and nxt_idx is not None and nxt_idx < len(f_refs):
-                    rgba = build_smear_bridge_rgba(rgba, rgba_cache[f_refs[nxt_idx]])
+        is_gif_layer = False
+        gif_blend_mode = "normal"
+        gif_fit_mode = "cover"
+
+        ly_gif = layer.get("animated_gif") if isinstance(layer.get("animated_gif"), dict) else None
+        gif_ref = str(ly_gif.get("gif_ref") or "") if ly_gif else str(layer.get("image_ref") or layer.get("asset_ref") or "")
+        if gif_ref and gif_ref in active_gifs:
+            dec = active_gifs[gif_ref]
+            rgba = dec.get_frame_at_time(
+                t_layer,
+                scene_duration_s=dt_layer,
+                loop_mode=str((ly_gif or {}).get("loop_mode") or "ping_pong"),
+                playback_speed=float((ly_gif or {}).get("playback_speed", 1.0)),
+                loop_crossfade_ms=(ly_gif or {}).get("loop_crossfade_ms"),
+            )
+            is_gif_layer = True
+            gif_blend_mode = dec.effective_blend_mode
+            gif_fit_mode = str((ly_gif or {}).get("fit_mode") or "cover")
+
+        if rgba is None:
+            cel_seq = layer.get("cel_sequence")
+            if isinstance(cel_seq, dict) and cel_seq.get("frames_refs"):
+                f_refs = [str(r) for r in cel_seq["frames_refs"] if str(r) in rgba_cache]
+                if f_refs:
+                    cel_frame_idx = int(round(t_layer * 30.0))
+                    c_idx, nxt_idx, is_smear = resolve_cel_sequence_frame(
+                        {**cel_seq, "frames_refs": f_refs}, cel_frame_idx, fps=30, dt_s=dt_layer
+                    )
+                    rgba = rgba_cache[f_refs[c_idx]]
+                    if is_smear and nxt_idx is not None and nxt_idx < len(f_refs):
+                        rgba = build_smear_bridge_rgba(rgba, rgba_cache[f_refs[nxt_idx]])
         if rgba is None:
             ref = str(layer.get("image_ref") or layer.get("asset_ref") or "")
             rgba = rgba_cache.get(ref)
@@ -1302,7 +1418,22 @@ def _render_scene_frame(
             if abs(ang) > 1e-3:
                 c.rotate(ang)
             c.translate(-piv_x, -piv_y)
-            c.draw_image_rgba(rgba, 0.0, 0.0, float(c.width), float(c.height), alpha=alpha_val)
+            if is_gif_layer:
+                ih, iw = rgba.shape[:2]
+                rx, ry, rw, rh = compute_fitted_rect(iw, ih, float(c.width), float(c.height), fit_mode=gif_fit_mode)
+                c.draw_image_rgba(
+                    rgba,
+                    rx,
+                    ry,
+                    rw,
+                    rh,
+                    alpha=alpha_val,
+                    cache_image=False,
+                    blend_mode=gif_blend_mode,
+                    high_quality_scale=True,
+                )
+            else:
+                c.draw_image_rgba(rgba, 0.0, 0.0, float(c.width), float(c.height), alpha=alpha_val)
         elif motion_preset in ("wave_scroll", "wave_drift"):
             # Seamless horizontal wrap tiling for both full 1920x1080 overlays and narrow wave strips
             ih, iw = rgba.shape[:2]
@@ -1337,7 +1468,20 @@ def _render_scene_frame(
             c.translate(cx, cy + pivot_y)
             if abs(ang) > 1e-3:
                 c.rotate(ang)
-            c.draw_image_rgba(rgba, -draw_w * 0.5, -draw_h * 0.5 - pivot_y, draw_w, draw_h, alpha=alpha_val)
+            if is_gif_layer:
+                c.draw_image_rgba(
+                    rgba,
+                    -draw_w * 0.5,
+                    -draw_h * 0.5 - pivot_y,
+                    draw_w,
+                    draw_h,
+                    alpha=alpha_val,
+                    cache_image=False,
+                    blend_mode=gif_blend_mode,
+                    high_quality_scale=True,
+                )
+            else:
+                c.draw_image_rgba(rgba, -draw_w * 0.5, -draw_h * 0.5 - pivot_y, draw_w, draw_h, alpha=alpha_val)
         c.restore()
 
     def draw_bg(c, _u: float) -> None:
@@ -1346,20 +1490,43 @@ def _render_scene_frame(
         c.draw_image_rgba(paper_tex, 0.0, 0.0, float(c.width), float(c.height))
 
     def draw_wash(c, _u: float) -> None:
-        if has_bg_image:
-            # Clean-Canvas Rule: full-bleed Nano Banana 3 illustration with upgraded single-layer spring settle & tilt.
-            extra_z, tilt_deg = _single_layer_entry_spring_and_tilt(u, dt, scene, seed)
-            if abs(extra_z - 1.0) > 1e-4 or abs(tilt_deg) > 1e-3:
-                c.save()
-                c.translate(c.width * 0.5, c.height * 0.5)
-                if abs(tilt_deg) > 1e-3:
-                    c.rotate(tilt_deg)
-                c.scale(extra_z, extra_z)
-                c.translate(-c.width * 0.5, -c.height * 0.5)
-                c.draw_image_rgba(rgba_cache[str(bg_ref)], 0.0, 0.0, float(c.width), float(c.height), alpha=1.0)
-                c.restore()
-            else:
-                c.draw_image_rgba(rgba_cache[str(bg_ref)], 0.0, 0.0, float(c.width), float(c.height), alpha=1.0)
+        if has_bg_visual:
+            if has_bg_image:
+                # Clean-Canvas Rule: full-bleed Nano Banana 3 illustration with upgraded single-layer spring settle & tilt.
+                extra_z, tilt_deg = _single_layer_entry_spring_and_tilt(u, dt, scene, seed)
+                if abs(extra_z - 1.0) > 1e-4 or abs(tilt_deg) > 1e-3:
+                    c.save()
+                    c.translate(c.width * 0.5, c.height * 0.5)
+                    if abs(tilt_deg) > 1e-3:
+                        c.rotate(tilt_deg)
+                    c.scale(extra_z, extra_z)
+                    c.translate(-c.width * 0.5, -c.height * 0.5)
+                    c.draw_image_rgba(rgba_cache[str(bg_ref)], 0.0, 0.0, float(c.width), float(c.height), alpha=1.0)
+                    c.restore()
+                else:
+                    c.draw_image_rgba(rgba_cache[str(bg_ref)], 0.0, 0.0, float(c.width), float(c.height), alpha=1.0)
+            if has_scene_gif and sc_gif_dec is not None:
+                gif_rgba = sc_gif_dec.get_frame_at_time(
+                    t_layer,
+                    scene_duration_s=dt_layer,
+                    loop_mode=str((sc_gif_cfg or {}).get("loop_mode") or "ping_pong"),
+                    playback_speed=float((sc_gif_cfg or {}).get("playback_speed", 1.0)),
+                    loop_crossfade_ms=(sc_gif_cfg or {}).get("loop_crossfade_ms"),
+                )
+                ih, iw = gif_rgba.shape[:2]
+                fit_mode = str((sc_gif_cfg or {}).get("fit_mode") or "cover")
+                rx, ry, rw, rh = compute_fitted_rect(iw, ih, float(c.width), float(c.height), fit_mode=fit_mode)
+                c.draw_image_rgba(
+                    gif_rgba,
+                    rx,
+                    ry,
+                    rw,
+                    rh,
+                    alpha=1.0,
+                    cache_image=False,
+                    blend_mode=sc_gif_dec.effective_blend_mode,
+                    high_quality_scale=True,
+                )
             if not has_v5_parallax and str(scene.get("entry_reveal", "none")) != "ink_draw_reveal":
                 _draw_parchment_ink_motes(c, t_cur, seed)
         else:
@@ -1428,8 +1595,8 @@ def _render_scene_frame(
                 has_custom_bg=bool(has_v5_parallax or has_bg_image or ch_art_rgba is not None),
             )
         # Procedural counters, timelines, and map traces ONLY render on clean parchment
-        # (when has_bg_image is False), never clobbering full-bleed Nano Banana illustrations.
-        elif not has_bg_image:
+        # (when has_bg_visual is False), never clobbering full-bleed illustrations or animated GIFs.
+        elif not has_bg_visual:
             if layout == "counter_callout_focus":
                 render_editorial_counter(
                     c,
@@ -1572,8 +1739,8 @@ def _render_scene_frame(
             # Do not let legacy fx_cam_ken_burns_drift mutate camera mid-frame when camera_preset is active
             if has_camera_preset and eid == "fx_cam_ken_burns_drift":
                 continue
-            # Clean-Canvas Rule: forbid shape-drawing plugins over illustrated scenes
-            if has_bg_image and eid not in ALLOWED_ILLUSTRATED_EFFECTS:
+            # Clean-Canvas Rule: forbid shape-drawing plugins over illustrated or animated-GIF scenes
+            if has_bg_visual and eid not in ALLOWED_ILLUSTRATED_EFFECTS:
                 continue
             es = float(eff.get("start_s", 0.0))
             ed = max(0.05, float(eff.get("duration_s", dt)))
@@ -1677,6 +1844,10 @@ def _render_scene_frame(
             and int(first_arr[::16, ::16, 3].min()) >= 255
             and float(first_ly.get("opacity", first_ly.get("alpha", 1.0))) >= 0.999
         )
+        first_gif_cfg = first_ly.get("animated_gif") if isinstance(first_ly.get("animated_gif"), dict) else None
+        first_gif_ref = str(first_gif_cfg.get("gif_ref") or "") if first_gif_cfg else first_ref
+        if first_gif_ref in active_gifs:
+            first_opaque = False
         if not first_opaque:
             canvas.draw_image_rgba(paper_tex, 0.0, 0.0, float(canvas.width), float(canvas.height))
 
@@ -1780,7 +1951,7 @@ def render_chunk_from_manifest(
 
     work_dir = Path(work_dir)
     _t0 = time.perf_counter()
-    rgba_cache, host_3a_rig, host_3a_sprites, host_3a_shadows = _hydrate_chunk_assets(
+    rgba_cache, host_3a_rig, host_3a_sprites, host_3a_shadows, gif_paths = _hydrate_chunk_assets(
         manifest, chunk["scenes"], work_dir, storage, target_w=w, target_h=h
     )
     t_asset_hydrate_s += time.perf_counter() - _t0
@@ -1830,7 +2001,13 @@ def render_chunk_from_manifest(
         else:
             trans_between.append(("hard_cut", 0, 0))
 
-    def _render_frame_bgr(sc_obj: dict[str, Any], f_idx: int, total_f: int, s_seed: int) -> np.ndarray:
+    def _render_frame_bgr(
+        sc_obj: dict[str, Any],
+        f_idx: int,
+        total_f: int,
+        s_seed: int,
+        scene_gifs: dict[str, BoundedGifDecoder] | None = None,
+    ) -> np.ndarray:
         nonlocal t_skia_draw_s, t_frame_convert_copy_s
         u_val = f_idx / float(max(1, total_f - 1)) if total_f > 1 else 0.0
         _ts = time.perf_counter()
@@ -1848,6 +2025,7 @@ def render_chunk_from_manifest(
             host_3a_sprites=host_3a_sprites,
             host_3a_shadows=host_3a_shadows,
             episode_meta=meta,
+            gif_decoders=scene_gifs,
         )
         t_skia_draw_s += time.perf_counter() - _ts
         _tc = time.perf_counter()
@@ -1886,114 +2064,122 @@ def render_chunk_from_manifest(
             tail_start_f = int(fp["tail_start_f"])
             scene_seed = base_seed + chunk_index * 1000 + sc_idx
 
-            # Optional shot-entry ink_draw_reveal state (camera held stationary for 0..reveal_dur_s)
-            reveal_state: InkDrawRevealState | None = None
-            reveal_frames = 0
-            if str(sc.get("entry_reveal", "none")) == "ink_draw_reveal":
-                reveal_dur_s = float(sc.get("entry_reveal_duration_s", 0.85))
-                reveal_frames = min(src_n // 2, max(2, int(math.floor(reveal_dur_s * fps))))
-                first_bgr = _render_frame_bgr(sc, 0, src_n, scene_seed)
-                _ti = time.perf_counter()
-                reveal_state = InkDrawRevealState.prepare(
-                    first_bgr, duration_s=reveal_dur_s, seed=scene_seed, paper_bgr=paper_bgr
-                )
-                t_ink_reveal_s += time.perf_counter() - _ti
+            scene_gif_decoders = _open_scene_gif_decoders(sc, gif_paths, target_w=w)
+            try:
+                # Optional shot-entry ink_draw_reveal state (camera held stationary for 0..reveal_dur_s)
+                reveal_state: InkDrawRevealState | None = None
+                reveal_frames = 0
+                if str(sc.get("entry_reveal", "none")) == "ink_draw_reveal":
+                    reveal_dur_s = float(sc.get("entry_reveal_duration_s", 0.85))
+                    reveal_frames = min(src_n // 2, max(2, int(math.floor(reveal_dur_s * fps))))
+                    first_bgr = _render_frame_bgr(sc, 0, src_n, scene_seed, scene_gif_decoders)
+                    _ti = time.perf_counter()
+                    reveal_state = InkDrawRevealState.prepare(
+                        first_bgr, duration_s=reveal_dur_s, seed=scene_seed, paper_bgr=paper_bgr
+                    )
+                    t_ink_reveal_s += time.perf_counter() - _ti
 
-            # 1. Incoming transition from previous scene (Scene B source frames [0 .. in_tf - 1])
-            if in_tf > 0 and len(prev_tail_bgr) == in_tf:
-                _tt = time.perf_counter()
-                brush_field = (
-                    build_watercolor_brush_field(h, w, seed=scene_seed)
-                    if in_type in ("watercolor_brush_wipe", "ink_wipe")
-                    else None
-                )
-                t_transitions_s += time.perf_counter() - _tt
-                for ti in range(in_tf):
-                    tu = (ti + 1) / float(in_tf)
-                    fa = prev_tail_bgr[ti]
-                    fb = _render_frame_bgr(sc, ti, src_n, scene_seed)
-                    if reveal_state is not None and ti < reveal_frames:
+                # 1. Incoming transition from previous scene (Scene B source frames [0 .. in_tf - 1])
+                if in_tf > 0 and len(prev_tail_bgr) == in_tf:
+                    _tt = time.perf_counter()
+                    brush_field = (
+                        build_watercolor_brush_field(h, w, seed=scene_seed)
+                        if in_type in ("watercolor_brush_wipe", "ink_wipe")
+                        else None
+                    )
+                    t_transitions_s += time.perf_counter() - _tt
+                    for ti in range(in_tf):
+                        tu = (ti + 1) / float(in_tf)
+                        fa = prev_tail_bgr[ti]
+                        fb = _render_frame_bgr(sc, ti, src_n, scene_seed, scene_gif_decoders)
+                        if reveal_state is not None and ti < reveal_frames:
+                            _ti = time.perf_counter()
+                            reveal_state.target_f = fb.astype(np.float32)
+                            rev_t = (ti + 1) / float(fps)
+                            fb = _apply_reveal_zoom_bgr(
+                                reveal_state.render_at_time(rev_t),
+                                rev_t / max(0.05, reveal_state.duration_s),
+                            )
+                            t_ink_reveal_s += time.perf_counter() - _ti
+                        _tt = time.perf_counter()
+                        if in_type in ("watercolor_brush_wipe", "ink_wipe"):
+                            comp = watercolor_brush_wipe(fa, fb, tu, seed=scene_seed, brush_field=brush_field)
+                        elif in_type == "whip_pan":
+                            comp = whip_pan(fa, fb, tu, direction=select_whip_pan_direction(scene_seed))
+                        elif in_type == "zoom_through":
+                            comp = zoom_through(fa, fb, tu)
+                        elif in_type in ("page_turn", "page_curl"):
+                            comp = page_curl(fa, fb, tu)
+                        elif in_type == "foreground_wipe":
+                            fg_dir = "left" if (scene_seed % 2 == 0) else "right"
+                            comp = foreground_wipe(fa, fb, tu, direction=fg_dir, seed=scene_seed)
+                        elif in_type == "cross_dissolve":
+                            comp = cv2.addWeighted(fa, 1.0 - tu, fb, tu, 0.0)
+                        else:
+                            comp = parchment_dip(fa, fb, tu, mode="parchment")
+                        t_transitions_s += time.perf_counter() - _tt
+                        raw_frame = _bgr_to_rgba_bytes(comp)
+                        _tp = time.perf_counter()
+                        pipe.write_frame(raw_frame)
+                        t_pipe_write_s += time.perf_counter() - _tp
+                        frames_written += 1
+                    prev_tail_bgr = []
+
+                # 2. Main body frames of current scene ([in_tf .. src_n - out_tf - 1])
+                for f in range(start_body_f, end_body_f):
+                    if reveal_state is not None and f < reveal_frames:
+                        cur_bgr = _render_frame_bgr(sc, f, src_n, scene_seed, scene_gif_decoders)
                         _ti = time.perf_counter()
-                        reveal_state.target_f = fb.astype(np.float32)
-                        rev_t = (ti + 1) / float(fps)
-                        fb = _apply_reveal_zoom_bgr(
+                        reveal_state.target_f = cur_bgr.astype(np.float32)
+                        rev_t = (f + 1) / float(fps)
+                        comp = _apply_reveal_zoom_bgr(
                             reveal_state.render_at_time(rev_t),
                             rev_t / max(0.05, reveal_state.duration_s),
                         )
                         t_ink_reveal_s += time.perf_counter() - _ti
-                    _tt = time.perf_counter()
-                    if in_type in ("watercolor_brush_wipe", "ink_wipe"):
-                        comp = watercolor_brush_wipe(fa, fb, tu, seed=scene_seed, brush_field=brush_field)
-                    elif in_type == "whip_pan":
-                        comp = whip_pan(fa, fb, tu, direction=select_whip_pan_direction(scene_seed))
-                    elif in_type == "zoom_through":
-                        comp = zoom_through(fa, fb, tu)
-                    elif in_type in ("page_turn", "page_curl"):
-                        comp = page_curl(fa, fb, tu)
-                    elif in_type == "foreground_wipe":
-                        fg_dir = "left" if (scene_seed % 2 == 0) else "right"
-                        comp = foreground_wipe(fa, fb, tu, direction=fg_dir, seed=scene_seed)
-                    elif in_type == "cross_dissolve":
-                        comp = cv2.addWeighted(fa, 1.0 - tu, fb, tu, 0.0)
+                        raw_frame = _bgr_to_rgba_bytes(comp)
+                        _tp = time.perf_counter()
+                        pipe.write_frame(raw_frame)
+                        t_pipe_write_s += time.perf_counter() - _tp
                     else:
-                        comp = parchment_dip(fa, fb, tu, mode="parchment")
-                    t_transitions_s += time.perf_counter() - _tt
-                    raw_frame = _bgr_to_rgba_bytes(comp)
-                    _tp = time.perf_counter()
-                    pipe.write_frame(raw_frame)
-                    t_pipe_write_s += time.perf_counter() - _tp
+                        u = f / float(max(1, src_n - 1)) if src_n > 1 else 0.0
+                        _ts = time.perf_counter()
+                        _render_scene_frame(
+                            canvas,
+                            sc,
+                            u,
+                            dur_s,
+                            scene_seed,
+                            paper_tex,
+                            registry,
+                            parallax,
+                            rgba_cache=rgba_cache,
+                            host_3a_rig=host_3a_rig,
+                            host_3a_sprites=host_3a_sprites,
+                            host_3a_shadows=host_3a_shadows,
+                            episode_meta=meta,
+                            gif_decoders=scene_gif_decoders,
+                        )
+                        t_skia_draw_s += time.perf_counter() - _ts
+                        _tc = time.perf_counter()
+                        raw_frame = canvas.to_raw_rgba_bytes()
+                        t_frame_convert_copy_s += time.perf_counter() - _tc
+                        _tp = time.perf_counter()
+                        pipe.write_frame(raw_frame)
+                        t_pipe_write_s += time.perf_counter() - _tp
                     frames_written += 1
-                prev_tail_bgr = []
 
-            # 2. Main body frames of current scene ([in_tf .. src_n - out_tf - 1])
-            for f in range(start_body_f, end_body_f):
-                if reveal_state is not None and f < reveal_frames:
-                    cur_bgr = _render_frame_bgr(sc, f, src_n, scene_seed)
-                    _ti = time.perf_counter()
-                    reveal_state.target_f = cur_bgr.astype(np.float32)
-                    rev_t = (f + 1) / float(fps)
-                    comp = _apply_reveal_zoom_bgr(
-                        reveal_state.render_at_time(rev_t),
-                        rev_t / max(0.05, reveal_state.duration_s),
-                    )
-                    t_ink_reveal_s += time.perf_counter() - _ti
-                    raw_frame = _bgr_to_rgba_bytes(comp)
-                    _tp = time.perf_counter()
-                    pipe.write_frame(raw_frame)
-                    t_pipe_write_s += time.perf_counter() - _tp
-                else:
-                    u = f / float(max(1, src_n - 1)) if src_n > 1 else 0.0
-                    _ts = time.perf_counter()
-                    _render_scene_frame(
-                        canvas,
-                        sc,
-                        u,
-                        dur_s,
-                        scene_seed,
-                        paper_tex,
-                        registry,
-                        parallax,
-                        rgba_cache=rgba_cache,
-                        host_3a_rig=host_3a_rig,
-                        host_3a_sprites=host_3a_sprites,
-                        host_3a_shadows=host_3a_shadows,
-                        episode_meta=meta,
-                    )
-                    t_skia_draw_s += time.perf_counter() - _ts
-                    _tc = time.perf_counter()
-                    raw_frame = canvas.to_raw_rgba_bytes()
-                    t_frame_convert_copy_s += time.perf_counter() - _tc
-                    _tp = time.perf_counter()
-                    pipe.write_frame(raw_frame)
-                    t_pipe_write_s += time.perf_counter() - _tp
-                frames_written += 1
-
-            # 3. Buffer tail frames ([src_n - out_tf .. src_n - 1]) for outgoing transition
-            if out_tf > 0:
-                prev_tail_bgr = []
-                for tf_i in range(out_tf):
-                    f_src = min(src_n - 1, tail_start_f + tf_i)
-                    prev_tail_bgr.append(_render_frame_bgr(sc, f_src, src_n, scene_seed))
+                # 3. Buffer tail frames ([src_n - out_tf .. src_n - 1]) for outgoing transition
+                if out_tf > 0:
+                    prev_tail_bgr = []
+                    for tf_i in range(out_tf):
+                        f_src = min(src_n - 1, tail_start_f + tf_i)
+                        prev_tail_bgr.append(_render_frame_bgr(sc, f_src, src_n, scene_seed, scene_gif_decoders))
+            finally:
+                for dec in scene_gif_decoders.values():
+                    dec.close()
+                if scene_gif_decoders:
+                    canvas.clear_image_cache()
     except BaseException:
         _pipe_exc = sys.exc_info()
         raise
