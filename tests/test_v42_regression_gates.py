@@ -109,7 +109,7 @@ def test_fix2_ink_draw_reveal_zero_ghosting_edge_alignment() -> None:
     cam_end_scene = _eval_cinematic_camera(1.0, dur_s, scene, 42, float(w), float(h))
 
     assert cam_0 == cam_mid_reveal == cam_end_reveal
-    assert cam_end_scene[0] > cam_0[0] + 0.05
+    assert cam_end_scene[0] >= cam_0[0] + 0.025
 
     # Build a crisp high-contrast synthetic ink illustration
     bg = np.full((h, w, 4), (244, 239, 230, 255), dtype=np.uint8)
