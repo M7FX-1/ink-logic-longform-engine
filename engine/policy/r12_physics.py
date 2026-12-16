@@ -9,13 +9,13 @@ R12_PHYSICS_ALLOWLIST: dict[str, frozenset[str]] = {
     "GROUNDED_STATIC": frozenset({"none", "impact_micro_shake", "draw_on", "cel_overlay"}),
     "GROUNDED_LOCOMOTIVE": frozenset({"none", "ground_translate", "stride_sync", "suspension_jitter"}),
     "FLUID_BUOYANT": frozenset({"none", "bob_sea", "sail_forward", "wave_scroll", "wave_drift"}),
-    "AERIAL_FREE": frozenset({"none", "fly_across", "float_air", "bank_tilt", "altitude_arc"}),
+    "AERIAL_FREE": frozenset({"none", "fly_across", "float_air", "bank_tilt", "altitude_arc", "jet_cruise", "aircraft_glide"}),
     "PENDULUM_HUNG": frozenset({"none", "pendulum_sway"}),
     "ROTARY_MECHANICAL": frozenset({"none", "spin_dial"}),
 }
 
 GROUNDED_PHYSICS_CLASSES = frozenset({"GROUNDED_STATIC", "GROUNDED_LOCOMOTIVE"})
-DIRECTIONAL_PRESETS = frozenset({"sail_forward", "fly_across", "ground_translate"})
+DIRECTIONAL_PRESETS = frozenset({"sail_forward", "fly_across", "ground_translate", "jet_cruise", "aircraft_glide"})
 HORIZON_CONTACT_TOLERANCE = 0.02
 _BG_PLANES = frozenset({"BG_SKY", "BG_FAR"})
 

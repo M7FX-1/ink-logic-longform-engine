@@ -370,12 +370,16 @@ def evaluate_post_render_quality(
     w, h = float(res[0]), float(res[1])
 
     max_scene_dur = 0.0
+    overlong_scenes: list[str] = []
     transition_mix: dict[str, int] = {}
     overlap_count = 0
 
-    for sc in scenes:
+    for idx, sc in enumerate(scenes):
         dur = float(sc.get("duration_s", 0.0))  # type: ignore[arg-type]
         max_scene_dur = max(max_scene_dur, dur)
+        if dur > max_hold_ceiling_s:
+            sid = str(sc.get("scene_id") or f"scene_{idx}")
+            overlong_scenes.append(sid)
 
         if str(sc.get("entry_reveal", "none")) == "ink_draw_reveal":
             transition_mix["ink_draw_reveal"] = transition_mix.get("ink_draw_reveal", 0) + 1
@@ -415,7 +419,10 @@ def evaluate_post_render_quality(
 
     violations: list[str] = []
     if max_scene_dur > max_hold_ceiling_s:
-        violations.append(f"max_scene_duration_s={max_scene_dur:.2f}s > {max_hold_ceiling_s:.2f}s")
+        scenes_suffix = f" (scenes: {', '.join(overlong_scenes)})" if overlong_scenes else ""
+        violations.append(
+            f"max_scene_duration_s={max_scene_dur:.2f}s > {max_hold_ceiling_s:.2f}s{scenes_suffix}"
+        )
     if avg_bitrate_mbps > max_avg_bitrate_mbps:
         violations.append(f"avg_bitrate_mbps={avg_bitrate_mbps:.3f} > {max_avg_bitrate_mbps:.2f} Mbps")
     if overlap_count > 0:
