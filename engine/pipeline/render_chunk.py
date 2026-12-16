@@ -403,6 +403,8 @@ def layer_in_scene_movers(scene: dict[str, Any], layer: dict[str, Any]) -> bool:
             base = val.rsplit("/", 1)[-1]
             if base:
                 candidates.add(base)
+    if layer.get("cel_sequence"):
+        candidates.add("cel_sequence")
     return bool(candidates & mover_set)
 
 
@@ -444,10 +446,15 @@ def resolve_layer_facing_motion(
                 mirror_sprite_x = True
         return dir_sign, mirror_sprite_x
 
+    if tdir in ("toward", "away"):
+        return 0.0, False
+
     if fdir == "left":
         return (1.0 if rev else -1.0), False
     if fdir == "right":
         return (-1.0 if rev else 1.0), False
+    if fdir in ("toward", "away"):
+        return 0.0, False
     return (-1.0 if rev else 1.0), False
 
 
@@ -527,9 +534,13 @@ def compute_parallax_layer_transform(
     phase = (abs(int(seed)) % 100) * 0.0628
     u_prog = max(0.0, min(1.0, float(u) if u is not None else (max(0.0, float(t_s)) / max(0.1, float(dt)))))
     e_prog = ease_in_out_cubic(u_prog)
-    # Quantized Limited Animation clocks: on_3s (10 fps at 30fps) and on_4s (7.5 fps at 30fps)
+    # Quantized Limited Animation clocks: on_2s (15 fps), on_3s (10 fps), on_4s (7.5 fps) at 30fps
+    t_on2s = math.floor(float(t_s) * 15.0 + 1e-9) / 15.0
     t_on3s = math.floor(float(t_s) * 10.0 + 1e-9) / 10.0
     t_on4s = math.floor(float(t_s) * 7.5 + 1e-9) / 7.5
+    dt_eff = max(0.1, float(dt))
+    scale_x = float(canvas_w) / 1920.0
+    smoothstep_u = u_prog * u_prog * (3.0 - 2.0 * u_prog)
     dir_sign, _mirror_x = resolve_layer_facing_motion(
         preset,
         facing_dir=facing_dir,
@@ -545,11 +556,26 @@ def compute_parallax_layer_transform(
         angle_deg += dir_sign * (-2.5 + 4.0 * e_prog)
         layer_zoom *= 0.94 + 0.13 * e_prog
     elif preset == "sail_forward":
-        # Limited Animation cel-track glide [-55px .. +65px] (120px span), stepped on_3s heave +-5px & hull roll +-0.9 deg, minimal zoom
-        dx += dir_sign * (-55.0 + 120.0 * e_prog)
-        dy += 5.0 * math.sin(2.0 * math.pi * 0.30 * t_on3s + phase)
-        angle_deg += dir_sign * (0.9 * math.sin(2.0 * math.pi * 0.22 * t_on3s + phase + 0.3))
-        layer_zoom *= 1.00 + 0.015 * e_prog
+        # v5.3.2 unmistakable documentary sailing: ~36 px/s clamped [140, 340] px on 1920w,
+        # blended linear+smoothstep curve (0.70*t + 0.30*smoothstep(t)), coupled buoyancy heave +-9px
+        # and pitch +-1.9 deg (+pi/2 phase offset). Neutralize horizontal camera pan so pan_left/right
+        # never cancels or reverses net screen-space sailing direction.
+        sail_prog = 0.70 * u_prog + 0.30 * smoothstep_u
+        buoyancy_phase = 2.0 * math.pi * 0.30 * t_on3s + phase
+        dy += 9.0 * math.sin(buoyancy_phase)
+        pitch_sign = dir_sign if dir_sign != 0.0 else 1.0
+        angle_deg += pitch_sign * (1.9 * math.sin(buoyancy_phase + math.pi * 0.5))
+        if dir_sign != 0.0:
+            travel_span = max(140.0, min(340.0, 36.0 * dt_eff)) * scale_x
+            dx = cam.rumble_dx * pan_z + dir_sign * ((-0.46 + sail_prog) * travel_span)
+            layer_zoom *= 1.00 + 0.015 * e_prog
+        else:
+            # facing_dir / travel_dir is "toward" or "away": 0px horizontal drift + subtle depth approach/recede
+            f_eff = str(travel_dir or "none").strip().lower()
+            if f_eff not in ("toward", "away"):
+                f_eff = str(facing_dir or "none").strip().lower()
+            approaching = (f_eff == "toward") != bool(reverse_motion)
+            layer_zoom *= (1.00 + 0.08 * sail_prog) if approaching else (1.04 - 0.08 * sail_prog)
     elif preset == "rope_pull":
         # Rhythmic Anticipation -> Pull -> Hold horizontal haul across [-90px .. +90px]
         cycle_s = 1.2
@@ -568,9 +594,11 @@ def compute_parallax_layer_transform(
         dx += base_haul + 24.0 * (tug - 0.5)
         dy += 10.0 * math.sin(2.0 * math.pi * 0.42 * t_s + phase)
     elif preset == "bob_sea":
-        # Limited Animation stepped on_4s heavy wooden-vessel swell (+-7px heave, +-1.2 deg roll)
-        dy += 7.0 * math.sin(2.0 * math.pi * 0.28 * t_on4s + phase)
-        angle_deg += 1.2 * math.sin(2.0 * math.pi * 0.20 * t_on4s + phase + 0.4)
+        # v5.3.2 upgraded on_2s heavy-vessel swell: +-12px heave, +-2.4 deg pitch (+pi/2 phase), +-8px orbital surge
+        bob_phase = 2.0 * math.pi * 0.32 * t_on2s + phase
+        dy += 12.0 * math.sin(bob_phase)
+        angle_deg += 2.4 * math.sin(bob_phase + math.pi * 0.5)
+        dx += 8.0 * math.sin(bob_phase + math.pi * 0.5) * scale_x
     elif preset == "float_air":
         # Limited Animation stepped on_3s aerial float
         dy += 24.0 * math.sin(2.0 * math.pi * 0.28 * t_on3s + phase)
@@ -584,7 +612,9 @@ def compute_parallax_layer_transform(
         angle_deg += 5.0 * math.sin(2.0 * math.pi * 0.18 * t_on3s + phase)
         dy += 8.0 * math.sin(2.0 * math.pi * 0.25 * t_on3s + phase)
     elif preset in ("wave_scroll", "wave_drift"):
-        # Foreground wave occluder: smooth horizontal parallax drift + subtle vertical heave (<= 6px)
+        # v5.3.2 foreground wave occluder: ~58 px/s (wave_scroll) / ~40 px/s (wave_drift) counter-scroll,
+        # heave +-5px (<= 6px), 180 deg out of phase with ship heave. Neutralize horizontal camera pan so
+        # camera pan never reverses foreground wave counter-scroll.
         tdir_w = str(travel_dir or "none").strip().lower()
         if tdir_w == "right":
             wave_dir = 1.0
@@ -593,13 +623,42 @@ def compute_parallax_layer_transform(
         else:
             wave_dir = 1.0 if reverse_motion else -1.0
         if preset == "wave_scroll":
-            dx += wave_dir * (120.0 * u_prog)
-            dy += 5.0 * math.sin(2.0 * math.pi * 0.35 * t_on3s + phase)
+            dx = cam.rumble_dx * pan_z + wave_dir * (58.0 * dt_eff * u_prog * scale_x)
+            dy += 5.0 * math.sin(2.0 * math.pi * 0.30 * t_on3s + phase + math.pi)
         else:
-            dx += wave_dir * (72.0 * e_prog)
-            dy += 4.0 * math.sin(2.0 * math.pi * 0.25 * t_on4s + phase)
+            dx = cam.rumble_dx * pan_z + wave_dir * (40.0 * dt_eff * u_prog * scale_x)
+            dy += 5.0 * math.sin(2.0 * math.pi * 0.32 * t_on2s + phase + math.pi)
 
     return dx, dy, layer_zoom, angle_deg
+
+
+def compute_wave_tile_geometry(
+    iw: int,
+    ih: int,
+    canvas_w: float,
+    canvas_h: float,
+    user_scale: float = 1.0,
+    lz: float = 1.0,
+    y_norm: float | None = None,
+    dy: float = 0.0,
+) -> tuple[float, float, float]:
+    """Compute (draw_w, draw_h, top_y) for foreground wave wrap-tiling without blowing up narrow strips.
+
+    Uses width-fit scaling (canvas_w / iw) so full 1920x1080 overlays preserve native 1920x1080 scale
+    while narrow wave strips (e.g. 1920x300 or 960x180) fit cleanly to canvas width instead of scaling
+    3.6x vertically via max(w/iw, h/ih).
+    """
+    fit_scale = float(canvas_w) / max(1.0, float(iw))
+    eff_scale = fit_scale * float(user_scale) * max(1.0, float(lz))
+    draw_w = max(float(canvas_w), float(iw) * eff_scale)
+    draw_h = float(ih) * eff_scale
+    is_narrow_strip = (float(ih) * fit_scale) < (float(canvas_h) - 1.0)
+    if y_norm is None and is_narrow_strip:
+        top_y = float(canvas_h) - draw_h + float(dy)
+    else:
+        yn = 0.5 if y_norm is None else float(y_norm)
+        top_y = yn * float(canvas_h) + float(dy) - draw_h * 0.5
+    return draw_w, draw_h, top_y
 
 
 def _single_layer_entry_spring_and_tilt(
@@ -1102,6 +1161,11 @@ def _render_scene_frame(
         )
         if mirror_sprite_x:
             rgba = np.ascontiguousarray(rgba[:, ::-1, :])
+        layer_seed = (
+            seed
+            if motion_preset in ("sail_forward", "bob_sea", "wave_scroll", "wave_drift")
+            else (seed + l_idx * 19)
+        )
         dx, dy, lz, ang = compute_parallax_layer_transform(
             cam,
             eff_depth_z,
@@ -1110,7 +1174,7 @@ def _render_scene_frame(
             float(c.width),
             float(c.height),
             is_bg=is_bg_layer,
-            seed=seed + l_idx * 19,
+            seed=layer_seed,
             u=u_layer,
             dt=dt_layer,
             facing_dir=facing_dir,
@@ -1122,7 +1186,8 @@ def _render_scene_frame(
         alpha_val = float(layer.get("opacity", layer.get("alpha", 1.0)))
         user_scale = float(layer.get("scale", 1.0))
         x_norm = float(layer.get("x_norm", 0.5))
-        y_norm = float(layer.get("y_norm", 0.5))
+        raw_y_norm = layer.get("y_norm")
+        y_norm = float(raw_y_norm) if raw_y_norm is not None else 0.5
 
         c.save()
         if is_bg_layer or ground_locked:
@@ -1133,12 +1198,18 @@ def _render_scene_frame(
             c.translate(-c.width * 0.5, -c.height * 0.5)
             c.draw_image_rgba(rgba, 0.0, 0.0, float(c.width), float(c.height), alpha=alpha_val)
         elif motion_preset in ("wave_scroll", "wave_drift"):
-            # Seamless horizontal wrap tiling so foreground wave occluders never expose left/right edges
+            # Seamless horizontal wrap tiling for both full 1920x1080 overlays and narrow wave strips
             ih, iw = rgba.shape[:2]
-            fit_scale = max(float(c.width) / max(1.0, float(iw)), float(c.height) / max(1.0, float(ih)))
-            draw_w = max(float(c.width), iw * fit_scale * user_scale * max(1.0, lz))
-            draw_h = ih * fit_scale * user_scale * max(1.0, lz)
-            top_y = y_norm * float(c.height) + dy - draw_h * 0.5
+            draw_w, draw_h, top_y = compute_wave_tile_geometry(
+                iw=iw,
+                ih=ih,
+                canvas_w=float(c.width),
+                canvas_h=float(c.height),
+                user_scale=user_scale,
+                lz=lz,
+                y_norm=float(raw_y_norm) if raw_y_norm is not None else None,
+                dy=dy,
+            )
             base_left = (x_norm * float(c.width) + dx - draw_w * 0.5) % draw_w
             tile_x = base_left - draw_w
             while tile_x < float(c.width) + 1.0:
@@ -1153,10 +1224,13 @@ def _render_scene_frame(
             draw_h = ih * fit_scale * user_scale * lz
             cx = x_norm * c.width + dx
             cy = y_norm * c.height + dy
-            c.translate(cx, cy)
+            default_anchor_y = 0.80 if motion_preset in ("sail_forward", "bob_sea") else 0.50
+            anchor_y = float(layer.get("anchor_y", default_anchor_y))
+            pivot_y = (anchor_y - 0.5) * draw_h
+            c.translate(cx, cy + pivot_y)
             if abs(ang) > 1e-3:
                 c.rotate(ang)
-            c.draw_image_rgba(rgba, -draw_w * 0.5, -draw_h * 0.5, draw_w, draw_h, alpha=alpha_val)
+            c.draw_image_rgba(rgba, -draw_w * 0.5, -draw_h * 0.5 - pivot_y, draw_w, draw_h, alpha=alpha_val)
         c.restore()
 
     def draw_bg(c, _u: float) -> None:
