@@ -266,6 +266,25 @@
       "AERIAL_FREE": ["none", "fly_across", "float_air", "bank_tilt", "altitude_arc"],
       "PENDULUM_HUNG": ["none", "pendulum_sway"],
       "ROTARY_MECHANICAL": ["none", "spin_dial"]
+    },
+    "r12_maritime_motion": {
+      "sail_forward_px_per_s": 36.0,
+      "sail_forward_clamp_px_1920w": [140.0, 340.0],
+      "sail_forward_curve": "0.70*t + 0.30*smoothstep(t)",
+      "sail_forward_heave_px": 9.0,
+      "sail_forward_pitch_deg": 1.9,
+      "sail_forward_phase_offset_rad": 1.5707963267948966,
+      "sail_forward_anchor_y": 0.80,
+      "sail_forward_min_net_screen_dx_px": 120.0,
+      "bob_sea_heave_px": 12.0,
+      "bob_sea_pitch_deg": 2.4,
+      "bob_sea_surge_px": 8.0,
+      "bob_sea_cadence": "on_2s",
+      "wave_scroll_px_per_s": 58.0,
+      "wave_drift_px_per_s": 40.0,
+      "wave_max_heave_px": 6.0,
+      "wave_phase_offset_rad": 3.141592653589793,
+      "neutralize_opposing_camera_pan": true
     }
   },
   "assets": {
@@ -336,6 +355,22 @@
     },
     "QA-07": {
       "min_proof_sheets": 1
+    },
+    "QA-08": {
+      "enabled": true,
+      "trigger_asset_tier": "maritime_sandwich_3layer",
+      "trigger_episode_tag": "maritime",
+      "min_active_fluid_buoyant_layers": 1,
+      "require_moving_ship_and_fg_waves_in_sandwich": true,
+      "error_codes": ["ERR_QA08_MARITIME_NO_MOTION", "ERR_QA08_SANDWICH_INCOMPLETE"]
+    },
+    "qa08_maritime_resolved_presets": {
+      "enabled": true,
+      "trigger_asset_tier": "maritime_sandwich_3layer",
+      "trigger_episode_tag": "maritime",
+      "min_active_fluid_buoyant_layers": 1,
+      "require_moving_ship_and_fg_waves_in_sandwich": true,
+      "error_codes": ["ERR_QA08_MARITIME_NO_MOTION", "ERR_QA08_SANDWICH_INCOMPLETE"]
     }
   },
   "anti_repetition": {

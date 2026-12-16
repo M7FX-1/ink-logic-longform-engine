@@ -523,8 +523,10 @@ class ParallaxStack:
             depth = PLANE_DEPTH[name]
             canvas.save()
             if depth > 0.0:
-                # Overscan edge-bleed guard clamps pan + applies scale >= 1.12 on background planes
-                eff_zoom = max(self.overscan_scale if depth < 1.0 else 1.0, camera.zoom)
+                # Overscan edge-bleed guard applies camera zoom delta ON TOP of overscan base so
+                # slow_zoom_in / slow_zoom_out (1.00..1.12) animate smoothly without exposing borders
+                base_scale = self.overscan_scale if depth < 1.0 else 1.0
+                eff_zoom = max(base_scale, base_scale + (camera.zoom - 1.0))
                 max_pan_x = max(0.0, (eff_zoom - 1.0) * w * 0.48)
                 max_pan_y = max(0.0, (eff_zoom - 1.0) * h * 0.48)
                 dx = max(-max_pan_x, min(max_pan_x, (camera.pan_x_px + camera.rumble_dx) * depth))
