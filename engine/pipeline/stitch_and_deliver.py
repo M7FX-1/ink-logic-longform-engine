@@ -124,7 +124,8 @@ def _collect_resolved_layer_presets(manifest: dict[str, Any]) -> list[dict[str, 
                 or layer.get("depth_plane")
                 or f"layer_{l_idx}"
             )
-            asset_ref = str(layer.get("image_ref") or layer.get("asset_ref") or "")
+            agif = layer.get("animated_gif") if isinstance(layer.get("animated_gif"), dict) else None
+            asset_ref = str(layer.get("image_ref") or layer.get("asset_ref") or (agif.get("gif_ref") if agif else "") or "")
             requested_preset = str(layer.get("motion_preset") or "none").strip().lower() or "none"
             resolved_preset = resolve_layer_motion_preset(scene, layer)
             physics_class = str(layer.get("physics_class") or "UNSPECIFIED").strip().upper() or "UNSPECIFIED"
@@ -135,6 +136,7 @@ def _collect_resolved_layer_presets(manifest: dict[str, Any]) -> list[dict[str, 
             in_movers = layer_in_scene_movers(scene, layer)
             cel_seq = layer.get("cel_sequence")
             limited_animation_cel = bool(isinstance(cel_seq, dict) and cel_seq.get("frames_refs"))
+            animated_gif_active = bool(agif and agif.get("gif_ref"))
             _dir_sign, auto_mirrored = resolve_layer_facing_motion(
                 resolved_preset,
                 facing_dir=facing_dir,
@@ -165,8 +167,30 @@ def _collect_resolved_layer_presets(manifest: dict[str, Any]) -> list[dict[str, 
                     "travel_dir": travel_dir,
                     "in_movers": in_movers,
                     "limited_animation_cel": limited_animation_cel,
+                    "animated_gif": animated_gif_active,
                     "auto_mirrored": auto_mirrored,
                     "qa_violation": qa_violation,
+                }
+            )
+        sc_gif = scene.get("animated_gif") if isinstance(scene.get("animated_gif"), dict) else None
+        if sc_gif and sc_gif.get("gif_ref"):
+            resolved.append(
+                {
+                    "scene_id": scene_id,
+                    "layer_id": "scene_animated_gif",
+                    "asset_ref": str(sc_gif["gif_ref"]),
+                    "requested_motion_preset": "none",
+                    "resolved_motion_preset": "none",
+                    "physics_class": "UNSPECIFIED",
+                    "facing_dir": "none",
+                    "travel_dir": "none",
+                    "in_movers": True,
+                    "limited_animation_cel": False,
+                    "animated_gif": True,
+                    "loop_mode": str(sc_gif.get("loop_mode") or "ping_pong"),
+                    "blend_mode": str(sc_gif.get("blend_mode") or "normal"),
+                    "auto_mirrored": False,
+                    "qa_violation": None,
                 }
             )
     return resolved
@@ -471,6 +495,92 @@ def _extract_and_upload_proof_frames(
                     uploaded.append(
                         {
                             "filename": "proof_11_cel_sequence_strip.png",
+                            "timestamp_s": round(sample_ts[0], 2),
+                            "drive_id": uri,
+                        }
+                    )
+    except Exception:
+        pass
+
+    # proof_12_animated_gif_strip.png: 2x2 contact sheet showing 4 frames of an active animated_gif scene
+    try:
+        all_scenes_gif: list[dict[str, Any]] = []
+        for ch in manifest.get("chunks", []):
+            all_scenes_gif.extend(ch.get("scenes", []))
+        gif_sc = next(
+            (
+                sc for sc in all_scenes_gif
+                if (isinstance(sc.get("animated_gif"), dict) and sc["animated_gif"].get("gif_ref"))
+                or any(
+                    isinstance(ly.get("animated_gif"), dict) and ly["animated_gif"].get("gif_ref")
+                    for ly in (sc.get("parallax_layers") or [])
+                )
+            ),
+            None,
+        )
+        if gif_sc is not None:
+            sc_start = float(gif_sc.get("_start_s", 0.0))
+            sc_dur = max(0.8, float(gif_sc.get("duration_s", 3.0)))
+            sample_ts = [
+                min(max(0.1, video_duration_s - 0.2), sc_start + sc_dur * frac)
+                for frac in (0.12, 0.36, 0.62, 0.86)
+            ]
+            tiles = []
+            for idx_t, ts_val in enumerate(sample_ts):
+                tile_p = proofs_dir / f"_gif_tile_{idx_t}.png"
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                        "-ss", f"{max(0.0, ts_val - 1.0):.3f}",
+                        "-i", str(final_mp4),
+                        "-ss", f"{min(1.0, ts_val):.3f}",
+                        "-frames:v", "1",
+                        str(tile_p),
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                if tile_p.is_file():
+                    img = cv2.imread(str(tile_p))
+                    if img is not None:
+                        img_r = cv2.resize(img, (960, 540), interpolation=cv2.INTER_AREA)
+                        cv2.putText(
+                            img_r,
+                            f"GIF {idx_t + 1} @ {ts_val:.2f}s",
+                            (22, 42),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            1.0,
+                            (25, 25, 25),
+                            4,
+                            cv2.LINE_AA,
+                        )
+                        cv2.putText(
+                            img_r,
+                            f"GIF {idx_t + 1} @ {ts_val:.2f}s",
+                            (22, 42),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            1.0,
+                            (247, 243, 234),
+                            2,
+                            cv2.LINE_AA,
+                        )
+                        tiles.append(img_r)
+            if len(tiles) == 4:
+                top_row = np.hstack([tiles[0], tiles[1]])
+                bot_row = np.hstack([tiles[2], tiles[3]])
+                sheet = np.vstack([top_row, bot_row])
+                sheet[538:542, :] = (230, 239, 244)
+                sheet[:, 958:962] = (230, 239, 244)
+                strip_png = proofs_dir / "proof_12_animated_gif_strip.png"
+                cv2.imwrite(str(strip_png), sheet)
+                if strip_png.is_file():
+                    key = f"deliverables/{job_id}/proof_12_animated_gif_strip.png"
+                    uri = storage.upload(strip_png, key)
+                    uploaded.append(
+                        {
+                            "filename": "proof_12_animated_gif_strip.png",
                             "timestamp_s": round(sample_ts[0], 2),
                             "drive_id": uri,
                         }
