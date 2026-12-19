@@ -1,0 +1,188 @@
+name: R4 YouTube Unlisted Upload
+
+on:
+  workflow_dispatch:
+    inputs:
+      episode_id:
+        description: "Episode ID (e.g., R4-005)"
+        required: true
+        type: string
+      drive_file_id:
+        description: "Google Drive file ID for master MP4"
+        required: true
+        type: string
+      title:
+        description: "Video title (<= 55 chars)"
+        required: true
+        type: string
+      description_file:
+        description: "Repo-relative path to description markdown/text file"
+        required: true
+        type: string
+      thumbnail_drive_id:
+        description: "Google Drive file ID for 1280x720 thumbnail (< 2 MB)"
+        required: true
+        type: string
+      srt_drive_id:
+        description: "Google Drive file ID for SRT caption file"
+        required: true
+        type: string
+  repository_dispatch:
+    types: [r4-youtube-unlisted-upload]
+
+env:
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  qa-and-upload:
+    runs-on: ubuntu-latest # 7 GB RAM
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install system dependencies (ffmpeg, tesseract)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg tesseract-ocr
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install --no-cache-dir \
+            faster-whisper \
+            rapidfuzz \
+            metaphone \
+            Pillow \
+            pytesseract \
+            google-api-python-client \
+            google-auth \
+            google-auth-oauthlib \
+            requests
+
+      - name: Resolve dispatch inputs
+        id: inputs
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          WD_EPISODE_ID: ${{ github.event.inputs.episode_id }}
+          WD_DRIVE_FILE_ID: ${{ github.event.inputs.drive_file_id }}
+          WD_TITLE: ${{ github.event.inputs.title }}
+          WD_DESC_FILE: ${{ github.event.inputs.description_file }}
+          WD_THUMB_ID: ${{ github.event.inputs.thumbnail_drive_id }}
+          WD_SRT_ID: ${{ github.event.inputs.srt_drive_id }}
+          RD_EPISODE_ID: ${{ github.event.client_payload.episode_id }}
+          RD_DRIVE_FILE_ID: ${{ github.event.client_payload.drive_file_id }}
+          RD_TITLE: ${{ github.event.client_payload.title }}
+          RD_DESC_FILE: ${{ github.event.client_payload.description_file }}
+          RD_THUMB_ID: ${{ github.event.client_payload.thumbnail_drive_id }}
+          RD_SRT_ID: ${{ github.event.client_payload.srt_drive_id }}
+        run: |
+          if [ "$EVENT_NAME" = "repository_dispatch" ]; then
+            echo "episode_id=$RD_EPISODE_ID" >> "$GITHUB_OUTPUT"
+            echo "drive_file_id=$RD_DRIVE_FILE_ID" >> "$GITHUB_OUTPUT"
+            echo "title=$RD_TITLE" >> "$GITHUB_OUTPUT"
+            echo "description_file=$RD_DESC_FILE" >> "$GITHUB_OUTPUT"
+            echo "thumbnail_drive_id=$RD_THUMB_ID" >> "$GITHUB_OUTPUT"
+            echo "srt_drive_id=$RD_SRT_ID" >> "$GITHUB_OUTPUT"
+          else
+            echo "episode_id=$WD_EPISODE_ID" >> "$GITHUB_OUTPUT"
+            echo "drive_file_id=$WD_DRIVE_FILE_ID" >> "$GITHUB_OUTPUT"
+            echo "title=$WD_TITLE" >> "$GITHUB_OUTPUT"
+            echo "description_file=$WD_DESC_FILE" >> "$GITHUB_OUTPUT"
+            echo "thumbnail_drive_id=$WD_THUMB_ID" >> "$GITHUB_OUTPUT"
+            echo "srt_drive_id=$WD_SRT_ID" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Write temporary Google credentials
+        env:
+          DRIVE_CREDS: ${{ secrets.GOOGLE_DRIVE_CREDENTIALS_JSON }}
+          YT_TOKEN: ${{ secrets.YOUTUBE_TOKEN_JSON }}
+        run: |
+          mkdir -p /tmp/r4_creds /tmp/r4_assets
+          printf '%s' "$DRIVE_CREDS" > /tmp/r4_creds/drive_sa.json
+          printf '%s' "$YT_TOKEN" > /tmp/r4_creds/youtube_token.json
+
+      - name: Download MP4, thumbnail, and SRT from Google Drive
+        env:
+          GOOGLE_DRIVE_CREDENTIALS_PATH: /tmp/r4_creds/drive_sa.json
+          EPISODE_ID: ${{ steps.inputs.outputs.episode_id }}
+          DRIVE_FILE_ID: ${{ steps.inputs.outputs.drive_file_id }}
+          THUMB_DRIVE_ID: ${{ steps.inputs.outputs.thumbnail_drive_id }}
+          SRT_DRIVE_ID: ${{ steps.inputs.outputs.srt_drive_id }}
+        run: |
+          python - << 'EOF'
+          import os
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, "scripts")
+          from upload_r4_unlisted import build_drive_service, download_drive_file
+
+          svc = build_drive_service(os.environ["GOOGLE_DRIVE_CREDENTIALS_PATH"])
+          ep = os.environ["EPISODE_ID"]
+          out = Path("/tmp/r4_assets")
+          download_drive_file(svc, os.environ["DRIVE_FILE_ID"], out / f"{ep}.mp4")
+          download_drive_file(svc, os.environ["THUMB_DRIVE_ID"], out / f"{ep}_thumb.png")
+          download_drive_file(svc, os.environ["SRT_DRIVE_ID"], out / f"{ep}.srt")
+          print("Downloaded all assets for", ep)
+          EOF
+
+      - name: Extract 16 kHz mono WAV for QA Gate 9
+        env:
+          EPISODE_ID: ${{ steps.inputs.outputs.episode_id }}
+        run: |
+          ffmpeg -y -i "/tmp/r4_assets/${EPISODE_ID}.mp4" \
+            -vn -ac 1 -ar 16000 -c:a pcm_s16le \
+            "/tmp/r4_assets/${EPISODE_ID}.wav"
+
+      - name: Run QA Gate 9 (lexicon, SRT stutters, thumbnail)
+        env:
+          EPISODE_ID: ${{ steps.inputs.outputs.episode_id }}
+          TITLE: ${{ steps.inputs.outputs.title }}
+        run: |
+          python scripts/qa_gate_9_lexicon_and_thumb.py \
+            --audio "/tmp/r4_assets/${EPISODE_ID}.wav" \
+            --srt "/tmp/r4_assets/${EPISODE_ID}.srt" \
+            --lexicon config/pronunciation_lexicon.json \
+            --title "$TITLE" \
+            --thumb "/tmp/r4_assets/${EPISODE_ID}_thumb.png" \
+            --json-report "/tmp/r4_assets/${EPISODE_ID}_qa_gate_9.json"
+
+      - name: Run Editorial Lint Gate
+        env:
+          EPISODE_ID: ${{ steps.inputs.outputs.episode_id }}
+          TITLE: ${{ steps.inputs.outputs.title }}
+          DESC_FILE: ${{ steps.inputs.outputs.description_file }}
+        run: |
+          python scripts/editorial_lint.py \
+            --title "$TITLE" \
+            --description-file "$DESC_FILE" \
+            --json-report "/tmp/r4_assets/${EPISODE_ID}_editorial_lint.json"
+
+      - name: Upload unlisted video, thumbnail, captions & notify n8n
+        env:
+          GOOGLE_DRIVE_CREDENTIALS_PATH: /tmp/r4_creds/drive_sa.json
+          YOUTUBE_TOKEN_PATH: /tmp/r4_creds/youtube_token.json
+          N8N_CALLBACK_WEBHOOK_URL: ${{ secrets.N8N_CALLBACK_WEBHOOK_URL }}
+          EPISODE_ID: ${{ steps.inputs.outputs.episode_id }}
+          DRIVE_FILE_ID: ${{ steps.inputs.outputs.drive_file_id }}
+          TITLE: ${{ steps.inputs.outputs.title }}
+          DESC_FILE: ${{ steps.inputs.outputs.description_file }}
+        run: |
+          python scripts/upload_r4_unlisted.py \
+            --episode-id "$EPISODE_ID" \
+            --drive-file-id "$DRIVE_FILE_ID" \
+            --title "$TITLE" \
+            --description-file "$DESC_FILE" \
+            --video-path "/tmp/r4_assets/${EPISODE_ID}.mp4" \
+            --thumbnail-path "/tmp/r4_assets/${EPISODE_ID}_thumb.png" \
+            --srt-path "/tmp/r4_assets/${EPISODE_ID}.srt"
+
+      - name: Clean up temporary credentials
+        if: always()
+        run: rm -rf /tmp/r4_creds
