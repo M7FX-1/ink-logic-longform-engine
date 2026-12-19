@@ -1,0 +1,55 @@
+{
+  "version": "1.0.0",
+  "description": "Canonical pronunciation lexicon for M7FX-1/ink-logic-longform-engine Phase 3 QA Gate 9.",
+  "similarity_threshold": 85.0,
+  "entries": {
+    "HMS Deptford": {
+      "phonetic": "H M S Det-furd",
+      "episode": "R4-005",
+      "category": "vessel",
+      "aliases": ["HMS Deptford", "H.M.S. Deptford", "Deptford", "Detfurd"]
+    },
+    "Nevil Maskelyne": {
+      "phonetic": "Nev-ill Mass-kih-lin",
+      "episode": "R4-005",
+      "category": "person",
+      "aliases": ["Nevil Maskelyne", "Neville Maskelyne", "Maskelyne", "Mass-kih-lin"]
+    },
+    "lignum vitae": {
+      "phonetic": "lig-num vye-tee",
+      "episode": "R4-005",
+      "category": "material",
+      "aliases": ["lignum vitae", "lignum vite", "lig-num vye-tee"]
+    },
+    "Madeira": {
+      "phonetic": "Muh-deer-uh",
+      "episode": "R4-005",
+      "category": "place",
+      "aliases": ["Madeira", "Muh-deer-uh", "Maderia"]
+    },
+    "Lockheed": {
+      "phonetic": "Lock-heed",
+      "episode": "R4-006",
+      "category": "organization",
+      "aliases": ["Lockheed", "Lock-heed"]
+    },
+    "triethylborane": {
+      "phonetic": "try-eth-ill-bore-ane",
+      "episode": "R4-006",
+      "category": "chemical",
+      "aliases": ["triethylborane", "tri-ethyl-borane", "try-eth-ill-bore-ane"]
+    },
+    "TEB": {
+      "phonetic": "T-E-B",
+      "episode": "R4-006",
+      "category": "acronym",
+      "aliases": ["TEB", "T-E-B", "T E B"]
+    },
+    "Pratt and Whitney": {
+      "phonetic": "Pratt and Wit-nee",
+      "episode": "R4-006",
+      "category": "organization",
+      "aliases": ["Pratt and Whitney", "Pratt & Whitney", "Pratt and Wit-nee"]
+    }
+  }
+}
